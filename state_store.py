@@ -309,6 +309,93 @@ class StateStore:
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS users (
+                        username TEXT PRIMARY KEY,
+                        role TEXT NOT NULL,
+                        password_hash TEXT NOT NULL,
+                        salt TEXT NOT NULL,
+                        must_change_password INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS audit_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp TEXT NOT NULL,
+                        username TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        ip_address TEXT,
+                        client_id TEXT,
+                        action TEXT NOT NULL,
+                        detail_json TEXT NOT NULL DEFAULT '{}'
+                    );
+
+                    CREATE TABLE IF NOT EXISTS designer_sync_cache (
+                        client_id TEXT NOT NULL,
+                        designer_username TEXT NOT NULL,
+                        file_count INTEGER NOT NULL,
+                        total_bytes INTEGER NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'SYNCED',
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (client_id, designer_username)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS client_ledger (
+                        client_id TEXT PRIMARY KEY,
+                        business_name TEXT NOT NULL,
+                        slug TEXT NOT NULL UNIQUE,
+                        locality TEXT NOT NULL,
+                        target_city TEXT NOT NULL,
+                        primary_whatsapp TEXT NOT NULL,
+                        business_category TEXT NOT NULL,
+                        plan_type TEXT NOT NULL,
+                        cycle_start_date TEXT NOT NULL,
+                        cycle_end_date TEXT NOT NULL,
+                        payment_status TEXT NOT NULL DEFAULT 'PAID',
+                        quota_total INTEGER NOT NULL DEFAULT 8,
+                        quota_delivered INTEGER NOT NULL DEFAULT 0,
+                        quota_pending INTEGER NOT NULL DEFAULT 8,
+                        current_batch_state TEXT NOT NULL DEFAULT 'WAITING_FOR_CLIENT_SHOTS',
+                        last_partial_delivery_at TEXT,
+                        grace_period_started_at TEXT,
+                        webpage_status TEXT NOT NULL DEFAULT 'PUBLISHED',
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS whatsapp_notifications (
+                        notification_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        to_whatsapp TEXT NOT NULL,
+                        template_key TEXT NOT NULL,
+                        message_en TEXT NOT NULL,
+                        message_hi TEXT NOT NULL,
+                        delivery_status TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS vendor_webpages (
+                        slug TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        business_name TEXT NOT NULL,
+                        locality TEXT NOT NULL,
+                        target_city TEXT NOT NULL,
+                        whatsapp_number TEXT NOT NULL,
+                        business_category TEXT NOT NULL,
+                        offer_headline TEXT NOT NULL,
+                        products_json TEXT NOT NULL DEFAULT '[]',
+                        youtube_embed_url TEXT,
+                        primary_hex TEXT NOT NULL DEFAULT '#1E3A8A',
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS video_projects (
+                        project_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        manifest_path TEXT NOT NULL,
+                        subtitle_srt_path TEXT NOT NULL,
+                        manifest_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -1952,6 +2039,443 @@ class StateStore:
                     "SELECT * FROM export_packs WHERE approval_token = ?", (approval_token,)
                 ).fetchone()
                 return self._decode_export_row(row) if row else None
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Sprint 10: Users, Audit Logs, Sync Cache, CRM Ledger & Growth
+    # ------------------------------------------------------------------
+
+    def upsert_user(
+        self,
+        *,
+        username: str,
+        role: str,
+        password_hash: str,
+        salt: str,
+        must_change_password: bool = False,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO users (username, role, password_hash, salt, must_change_password, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(username) DO NOTHING
+                    """,
+                    (username, role, password_hash, salt, 1 if must_change_password else 0, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def update_user_password(
+        self, username: str, password_hash: str, salt: str
+    ) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE users SET password_hash = ?, salt = ?, must_change_password = 0
+                    WHERE username = ?
+                    """,
+                    (password_hash, salt, username),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_user(self, username: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM users WHERE username = ?", (username,)
+                ).fetchone()
+                if not row:
+                    return None
+                d = dict(row)
+                d["must_change_password"] = bool(d["must_change_password"])
+                return d
+            finally:
+                conn.close()
+
+    def list_users_safe(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT username, role, must_change_password, created_at FROM users ORDER BY username ASC"
+                ).fetchall()
+                return [
+                    {**dict(r), "must_change_password": bool(r["must_change_password"])}
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+
+    def record_audit_log(
+        self,
+        *,
+        username: str,
+        role: str,
+        action: str,
+        ip_address: Optional[str] = None,
+        client_id: Optional[str] = None,
+        detail: Optional[dict[str, Any]] = None,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO audit_logs (timestamp, username, role, ip_address, client_id, action, detail_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (now, username, role, ip_address, client_id, action, json.dumps(detail or {})),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def list_audit_logs(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (int(limit),)
+                ).fetchall()
+                out = []
+                for r in rows:
+                    d = dict(r)
+                    d["detail"] = json.loads(d.pop("detail_json") or "{}")
+                    out.append(d)
+                return out
+            finally:
+                conn.close()
+
+    def record_sync_ack(
+        self,
+        *,
+        client_id: str,
+        designer_username: str,
+        file_count: int,
+        total_bytes: int,
+        status: str = "SYNCED",
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO designer_sync_cache (client_id, designer_username, file_count, total_bytes, status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(client_id, designer_username) DO UPDATE SET
+                        file_count = excluded.file_count,
+                        total_bytes = excluded.total_bytes,
+                        status = excluded.status,
+                        updated_at = excluded.updated_at
+                    """,
+                    (client_id, designer_username, int(file_count), int(total_bytes), status, now),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM designer_sync_cache WHERE client_id = ? AND designer_username = ?",
+                    (client_id, designer_username),
+                ).fetchone()
+                return dict(row)
+            finally:
+                conn.close()
+
+    def upsert_ledger_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO client_ledger (
+                        client_id, business_name, slug, locality, target_city,
+                        primary_whatsapp, business_category, plan_type,
+                        cycle_start_date, cycle_end_date, payment_status,
+                        quota_total, quota_delivered, quota_pending,
+                        current_batch_state, last_partial_delivery_at,
+                        grace_period_started_at, webpage_status, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(client_id) DO UPDATE SET
+                        business_name = excluded.business_name,
+                        slug = excluded.slug,
+                        locality = excluded.locality,
+                        target_city = excluded.target_city,
+                        primary_whatsapp = excluded.primary_whatsapp,
+                        business_category = excluded.business_category,
+                        plan_type = excluded.plan_type,
+                        cycle_start_date = excluded.cycle_start_date,
+                        cycle_end_date = excluded.cycle_end_date,
+                        payment_status = excluded.payment_status,
+                        quota_total = excluded.quota_total,
+                        quota_delivered = excluded.quota_delivered,
+                        quota_pending = excluded.quota_pending,
+                        current_batch_state = excluded.current_batch_state,
+                        last_partial_delivery_at = excluded.last_partial_delivery_at,
+                        grace_period_started_at = excluded.grace_period_started_at,
+                        webpage_status = excluded.webpage_status,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        entry["client_id"],
+                        entry["business_name"],
+                        entry["slug"],
+                        entry["locality"],
+                        entry["target_city"],
+                        entry["primary_whatsapp"],
+                        entry["business_category"],
+                        entry["plan_type"],
+                        entry["cycle_start_date"],
+                        entry["cycle_end_date"],
+                        entry.get("payment_status", "PAID"),
+                        int(entry["quota_total"]),
+                        int(entry.get("quota_delivered", 0)),
+                        int(entry.get("quota_pending", entry["quota_total"])),
+                        entry.get("current_batch_state", "WAITING_FOR_CLIENT_SHOTS"),
+                        entry.get("last_partial_delivery_at"),
+                        entry.get("grace_period_started_at"),
+                        entry.get("webpage_status", "PUBLISHED"),
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM client_ledger WHERE client_id = ?", (entry["client_id"],)
+                ).fetchone()
+                return dict(row)
+            finally:
+                conn.close()
+
+    def update_ledger_fields(self, client_id: str, **fields: Any) -> Optional[dict[str, Any]]:
+        if not fields:
+            return self.get_ledger_entry(client_id)
+        fields["updated_at"] = _utc_now()
+        allowed_cols = {
+            "payment_status",
+            "cycle_start_date",
+            "cycle_end_date",
+            "quota_delivered",
+            "quota_pending",
+            "current_batch_state",
+            "last_partial_delivery_at",
+            "grace_period_started_at",
+            "webpage_status",
+            "updated_at",
+        }
+        cols = [c for c in fields if c in allowed_cols]
+        assignments = ", ".join(f"{c} = ?" for c in cols)
+        values = [fields[c] for c in cols] + [client_id]
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(f"UPDATE client_ledger SET {assignments} WHERE client_id = ?", values)
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM client_ledger WHERE client_id = ?", (client_id,)
+                ).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def get_ledger_entry(self, client_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM client_ledger WHERE client_id = ?", (client_id,)
+                ).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def get_ledger_by_slug(self, slug: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM client_ledger WHERE slug = ?", (slug,)
+                ).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def list_client_ledger(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM client_ledger ORDER BY updated_at DESC"
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def record_whatsapp_notification(
+        self,
+        *,
+        notification_id: str,
+        client_id: str,
+        to_whatsapp: str,
+        template_key: str,
+        message_en: str,
+        message_hi: str,
+        delivery_status: str,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO whatsapp_notifications (
+                        notification_id, client_id, to_whatsapp, template_key,
+                        message_en, message_hi, delivery_status, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        notification_id,
+                        client_id,
+                        to_whatsapp,
+                        template_key,
+                        message_en,
+                        message_hi,
+                        delivery_status,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM whatsapp_notifications WHERE notification_id = ?",
+                    (notification_id,),
+                ).fetchone()
+                return dict(row)
+            finally:
+                conn.close()
+
+    def list_whatsapp_notifications(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM whatsapp_notifications ORDER BY created_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def upsert_vendor_webpage(self, spec: dict[str, Any]) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO vendor_webpages (
+                        slug, client_id, business_name, locality, target_city,
+                        whatsapp_number, business_category, offer_headline,
+                        products_json, youtube_embed_url, primary_hex, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(slug) DO UPDATE SET
+                        business_name = excluded.business_name,
+                        locality = excluded.locality,
+                        target_city = excluded.target_city,
+                        whatsapp_number = excluded.whatsapp_number,
+                        business_category = excluded.business_category,
+                        offer_headline = excluded.offer_headline,
+                        products_json = excluded.products_json,
+                        youtube_embed_url = excluded.youtube_embed_url,
+                        primary_hex = excluded.primary_hex,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        spec["slug"],
+                        spec["client_id"],
+                        spec["business_name"],
+                        spec["locality"],
+                        spec["target_city"],
+                        spec["whatsapp_number"],
+                        spec["business_category"],
+                        spec["offer_headline"],
+                        json.dumps(spec.get("products", [])),
+                        spec.get("youtube_embed_url"),
+                        spec.get("primary_hex", "#1E3A8A"),
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM vendor_webpages WHERE slug = ?", (spec["slug"],)
+                ).fetchone()
+                d = dict(row)
+                d["products"] = json.loads(d.pop("products_json") or "[]")
+                return d
+            finally:
+                conn.close()
+
+    def get_vendor_webpage(self, slug: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM vendor_webpages WHERE slug = ?", (slug,)
+                ).fetchone()
+                if not row:
+                    return None
+                d = dict(row)
+                d["products"] = json.loads(d.pop("products_json") or "[]")
+                return d
+            finally:
+                conn.close()
+
+    def save_video_project(self, manifest: dict[str, Any]) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO video_projects (
+                        project_id, client_id, manifest_path, subtitle_srt_path, manifest_json, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        manifest["project_id"],
+                        manifest["client_id"],
+                        manifest["manifest_path"],
+                        manifest["subtitle_srt_path"],
+                        json.dumps(manifest),
+                        now,
+                    ),
+                )
+                conn.commit()
+                return manifest
+            finally:
+                conn.close()
+
+    def list_video_projects(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM video_projects ORDER BY created_at DESC"
+                ).fetchall()
+                return [json.loads(r["manifest_json"]) for r in rows]
             finally:
                 conn.close()
 

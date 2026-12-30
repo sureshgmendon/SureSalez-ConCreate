@@ -1,0 +1,42 @@
+{
+  "version": "1.0.0",
+  "description": "Cloudflare WAF & Edge Rate Limiting Rules for SureSalez ConCreate",
+  "waf_rules": [
+    {
+      "id": "waf_protect_auth_login",
+      "action": "managed_challenge",
+      "expression": "(http.request.uri.path eq \"/api/auth/login\" and http.request.method eq \"POST\")",
+      "description": "Protect login endpoint from credential stuffing and bots"
+    },
+    {
+      "id": "waf_protect_webhooks",
+      "action": "block",
+      "expression": "(starts_with(http.request.uri.path, \"/api/webhook/\") and not http.request.headers[\"content-type\"] contains \"application/json\")",
+      "description": "Require JSON payloads on intake and webpage publish webhooks"
+    },
+    {
+      "id": "waf_block_sqli_xss_scanners",
+      "action": "block",
+      "expression": "(lower(http.request.uri.query) contains \"union select\" or lower(http.request.uri.query) contains \"<script\" or lower(http.request.uri.query) contains \"../\")",
+      "description": "Block common SQLi, XSS, and path-traversal scanners at edge"
+    }
+  ],
+  "rate_limiting_rules": [
+    {
+      "id": "rl_login_endpoint",
+      "expression": "(http.request.uri.path eq \"/api/auth/login\")",
+      "requests_per_period": 10,
+      "period_seconds": 60,
+      "action": "block",
+      "mitigation_timeout_seconds": 300
+    },
+    {
+      "id": "rl_global_api",
+      "expression": "(starts_with(http.request.uri.path, \"/api/\"))",
+      "requests_per_period": 120,
+      "period_seconds": 60,
+      "action": "block",
+      "mitigation_timeout_seconds": 60
+    }
+  ]
+}

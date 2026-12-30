@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SureSalez ConCreate — 1-Page Field Pitch Card</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #ffffff !important; color: #0f172a !important; }
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-6">
+  <div class="max-w-4xl mx-auto">
+    <div class="no-print flex justify-between items-center mb-4">
+      <a href="/" class="text-xs text-slate-400 hover:text-amber-300">&larr; Back to Dashboard</a>
+      <button onclick="window.print()" class="px-4 py-2 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 hover:bg-amber-400">Print A4/A5 Pitch Card</button>
+    </div>
+
+    <div class="bg-slate-900 border-2 border-amber-500/40 rounded-2xl p-8 space-y-6">
+      <div class="text-center border-b border-slate-800 pb-5">
+        <div class="text-xs uppercase tracking-widest text-amber-400 font-bold">SureSalez ConCreate &middot; Local Shop Growth Partner</div>
+        <h1 class="text-3xl font-black text-white mt-2">Turn Every Walk-In &amp; Scroll Into WhatsApp Orders</h1>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="rounded-xl border border-slate-700 bg-slate-950 p-5">
+          <div class="text-xs uppercase font-bold text-emerald-400">Starter Hook</div>
+          <div class="text-2xl font-black text-white mt-1">FREE</div>
+          <p class="text-xs text-slate-300 mt-2">5-minute YouTube overview shoot to showcase your store, owner story, and bestsellers.</p>
+        </div>
+
+        <div class="rounded-xl border-2 border-amber-400 bg-slate-950 p-5">
+          <div class="text-xs uppercase font-bold text-amber-400">Monthly Brand Pack</div>
+          <div class="text-2xl font-black text-white mt-1">&#8377;900 <span class="text-xs font-normal text-slate-400">/ month</span></div>
+          <ul class="text-xs text-slate-300 mt-2 space-y-1">
+            <li>&#10003; Dedicated SureSales webpage</li>
+            <li>&#10003; Direct WhatsApp lead routing</li>
+            <li>&#10003; 8 custom monthly AI creatives</li>
+          </ul>
+        </div>
+
+        <div class="rounded-xl border border-emerald-400 bg-slate-950 p-5">
+          <div class="text-xs uppercase font-bold text-emerald-300">Annual Partner Pack</div>
+          <div class="text-2xl font-black text-white mt-1">&#8377;9,000 <span class="text-xs font-normal text-slate-400">/ year</span></div>
+          <ul class="text-xs text-slate-300 mt-2 space-y-1">
+            <li>&#10003; 12-month hosting (Save &#8377;1,800)</li>
+            <li>&#10003; 96–144 unique annual creatives</li>
+            <li>&#10003; Priority homepage spotlight</li>
+            <li>&#10003; Verified Partner badge</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="pt-4 border-t border-slate-800 text-xs text-slate-400">
+        <strong class="text-white">Optional Unbundled Agency Tiers:</strong>
+        One-time Setup (&#8377;2,500–&#8377;4,000) &middot;
+        Directory Listing Only (&#8377;499–&#8377;799/mo) &middot;
+        High-Margin Creative Pack (&#8377;2,000–&#8377;3,500/mo)
+      </div>
+    </div>
+  </div>
+</body>
+</html>

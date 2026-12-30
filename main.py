@@ -4,16 +4,41 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
+
+from crm_engine import (
+    WHATSAPP_TEMPLATES,
+    WhatsAppGateway,
+    compute_ledger_badge,
+    record_upi_payment_and_reset_quota,
+    run_daily_heartbeat,
+)
+from growth_engine import STANDARD_45S_SEGMENTS, generate_45s_video_package
+from security import (
+    SecurityHeadersMiddleware,
+    SlidingWindowRateLimiterMiddleware,
+    clear_session_cookie,
+    create_jwt_token,
+    get_optional_user,
+    hash_password,
+    is_auth_enforced,
+    require_admin,
+    require_user,
+    sanitize_client_for_designer,
+    set_session_cookie,
+    verify_password,
+)
+from sync_manager import build_client_sync_manifest
 
 from annual_library import (
     ANNUAL_LIBRARY_144,
@@ -101,20 +126,26 @@ from schemas import (
     CaptionGenerateRequest,
     CatalogItem,
     ClientApprovalAction,
+    ClientLedgerCreate,
     ClientProfileMeta,
     CutoutRefineOptions,
     DesignerLayerSwapRequest,
     DesignStudioSpec,
     ExportPackRequest,
     ImagePrepOptions,
+    LoginRequest,
     NodeDiceRefreshRequest,
+    PasswordChangeRequest,
+    PaymentReceiptRequest,
     PhotographyProductionSpec,
     PreProductionPlan,
     SeasonalDiscount,
     ShadowConfig,
+    StoreVideoProjectCreate,
     SUB_WIZARD_REQUIRED_KEYS,
     TargetAudience,
     TargetMarket,
+    VendorWebpageSpec,
 )
 from uniqueness_gate import (
     auto_rebuild_until_unique,
@@ -234,17 +265,50 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             if studio_config.enable_watcher:
                 watcher.stop()
 
+    def _seed_default_users() -> None:
+        admin_user = os.getenv("SURESALEZ_ADMIN_USER", "admin")
+        admin_pass_env = os.getenv("SURESALEZ_ADMIN_PASS")
+        admin_pass = admin_pass_env or "admin12345"
+        ah, asalt = hash_password(admin_pass)
+        state_store.upsert_user(
+            username=admin_user,
+            role="admin",
+            password_hash=ah,
+            salt=asalt,
+            must_change_password=(admin_pass_env is None),
+        )
+
+        des_user = os.getenv("SURESALEZ_DESIGNER_USER", "designer")
+        des_pass_env = os.getenv("SURESALEZ_DESIGNER_PASS")
+        des_pass = des_pass_env or "designer12345"
+        dh, dsalt = hash_password(des_pass)
+        state_store.upsert_user(
+            username=des_user,
+            role="designer",
+            password_hash=dh,
+            salt=dsalt,
+            must_change_password=(des_pass_env is None),
+        )
+
+    _seed_default_users()
+
     app = FastAPI(
-        title="SureSalez Poster Studio v2",
-        version="2.0.0-sprint1",
-        description="Safe Folder Sync, Non-Destructive Ingestion, One-Time Client Profile Setup & Brand Vault",
+        title="SureSalez ConCreate — AI Poster Studio v2",
+        version="2.0.0",
+        description="Complete 10-Sprint AI Poster Production, Uniqueness Gate, WhatsApp CRM & Growth Studio",
         lifespan=lifespan,
     )
+
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(SlidingWindowRateLimiterMiddleware, max_requests=120, window_seconds=60)
 
     app.state.config = studio_config
     app.state.state_store = state_store
     app.state.ingestion_service = ingestion_service
     app.state.watcher = watcher
+    app.state.enforce_auth_in_tests = False
+    app.state.enforce_rate_limit_in_tests = False
+    app.state.rate_limit_max_requests = 120
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -2720,6 +2784,363 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
                 "captions": captions,
             },
         )
+
+    # ------------------------------------------------------------------
+    # Sprint 10: Auth/RBAC, Offline Sync, Bilingual CRM, Webpages & Video
+    # ------------------------------------------------------------------
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(request=request, name="login.html", context={})
+
+    @app.post("/api/auth/login")
+    async def auth_login(request: Request, response: Response) -> dict[str, Any]:
+        try:
+            body = await request.json()
+            req = LoginRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}") from exc
+
+        user = state_store.get_user(req.username)
+        if user is None or not verify_password(req.password, user["password_hash"], user["salt"]):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+
+        token = create_jwt_token(
+            username=user["username"],
+            role=user["role"],
+            must_change_password=user["must_change_password"],
+        )
+        set_session_cookie(response, token)
+        state_store.record_audit_log(
+            username=user["username"],
+            role=user["role"],
+            action="LOGIN",
+            ip_address=request.client.host if request.client else "unknown",
+        )
+        return {
+            "username": user["username"],
+            "role": user["role"],
+            "must_change_password": user["must_change_password"],
+        }
+
+    @app.post("/api/auth/logout")
+    async def auth_logout(request: Request, response: Response) -> dict[str, str]:
+        user = get_optional_user(request)
+        clear_session_cookie(response)
+        if user:
+            state_store.record_audit_log(
+                username=user["sub"],
+                role=user["role"],
+                action="LOGOUT",
+                ip_address=request.client.host if request.client else "unknown",
+            )
+        return {"status": "logged_out"}
+
+    @app.get("/api/auth/me")
+    async def auth_me(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        return {
+            "username": user["sub"],
+            "role": user["role"],
+            "must_change_password": user.get("must_change_password", False),
+        }
+
+    @app.post("/api/auth/change-password")
+    async def auth_change_password(
+        request: Request, response: Response, user: dict[str, Any] = Depends(require_user)
+    ) -> dict[str, Any]:
+        try:
+            body = await request.json()
+            req = PasswordChangeRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
+        db_user = state_store.get_user(user["sub"])
+        if db_user is None or not verify_password(req.current_password, db_user["password_hash"], db_user["salt"]):
+            raise HTTPException(status_code=400, detail="Current password is incorrect")
+
+        nh, ns = hash_password(req.new_password)
+        state_store.update_user_password(user["sub"], nh, ns)
+        new_token = create_jwt_token(username=user["sub"], role=user["role"], must_change_password=False)
+        set_session_cookie(response, new_token)
+        state_store.record_audit_log(
+            username=user["sub"],
+            role=user["role"],
+            action="PASSWORD_CHANGE",
+            ip_address=request.client.host if request.client else "unknown",
+        )
+        return {"status": "password_updated", "must_change_password": False}
+
+    @app.get("/api/auth/users")
+    async def auth_list_users(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+        return {"users": state_store.list_users_safe()}
+
+    @app.get("/api/admin/audit-logs")
+    async def admin_audit_logs(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+        return {"logs": state_store.list_audit_logs(limit=100)}
+
+    # Designer-safe sanitized client brief endpoint (strictly strips WhatsApp/billing)
+    @app.get("/api/designer/clients/{client_id}/brief")
+    async def designer_safe_client_brief(
+        client_id: str, user: dict[str, Any] = Depends(require_user)
+    ) -> dict[str, Any]:
+        meta = _load_client_meta_dict(client_id)
+        if user.get("role") == "designer":
+            return {"client": sanitize_client_for_designer(meta), "sanitized": True}
+        return {"client": meta, "sanitized": False}
+
+    # Offline-Safe Remote Designer Sync
+    @app.get("/api/sync/{client_id}/manifest")
+    async def sync_client_manifest(
+        client_id: str, _user: dict[str, Any] = Depends(require_user)
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        return build_client_sync_manifest(
+            client_id=client_id,
+            folder_name=client["folder_name"],
+            processing_dir=studio_config.processing_dir,
+            staging_dir=studio_config.staging_dir,
+        )
+
+    @app.post("/api/sync/{client_id}/ack-cache")
+    async def sync_ack_cache(
+        client_id: str, request: Request, user: dict[str, Any] = Depends(require_user)
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        manifest = build_client_sync_manifest(
+            client_id=client_id,
+            folder_name=client["folder_name"],
+            processing_dir=studio_config.processing_dir,
+            staging_dir=studio_config.staging_dir,
+        )
+        ack = state_store.record_sync_ack(
+            client_id=client_id,
+            designer_username=user["sub"],
+            file_count=manifest["file_count"],
+            total_bytes=manifest["total_bytes"],
+            status="SYNCED",
+        )
+        return {"status": "SYNCED", "ack": ack}
+
+    # Admin Client Tracker & Bilingual WhatsApp CRM
+    @app.get("/admin/crm", response_class=HTMLResponse)
+    async def admin_crm_page(
+        request: Request, admin: dict[str, Any] = Depends(require_admin)
+    ) -> HTMLResponse:
+        rows = [
+            {**r, "status_badge": compute_ledger_badge(r)}
+            for r in state_store.list_client_ledger()
+        ]
+        alerts = state_store.list_whatsapp_notifications(limit=50)
+        logs = state_store.list_audit_logs(limit=40)
+        return templates.TemplateResponse(
+            request=request,
+            name="crm_tracker.html",
+            context={
+                "rows": rows,
+                "alerts": alerts,
+                "audit_logs": logs,
+                "must_change_password": admin.get("must_change_password", False),
+            },
+        )
+
+    @app.get("/api/crm/ledger")
+    async def crm_list_ledger(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+        rows = [
+            {**r, "status_badge": compute_ledger_badge(r)}
+            for r in state_store.list_client_ledger()
+        ]
+        return {"ledger": rows}
+
+    @app.post("/api/crm/ledger", status_code=status.HTTP_201_CREATED)
+    async def crm_create_ledger(
+        request: Request, _admin: dict[str, Any] = Depends(require_admin)
+    ) -> dict[str, Any]:
+        try:
+            body = await request.json()
+            req = ClientLedgerCreate.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
+        start = date.fromisoformat(req.cycle_start_date) if req.cycle_start_date else date.today()
+        is_annual = req.plan_type.startswith("yearly_")
+        end = start + timedelta(days=365 if is_annual else 30)
+        default_quota = 12 if req.plan_type == "yearly_9000_144posts" else 8
+        quota_total = req.quota_total if req.quota_total is not None else default_quota
+
+        entry = state_store.upsert_ledger_entry(
+            {
+                "client_id": req.client_id,
+                "business_name": req.business_name,
+                "slug": req.slug,
+                "locality": req.locality,
+                "target_city": req.target_city,
+                "primary_whatsapp": req.primary_whatsapp,
+                "business_category": req.business_category,
+                "plan_type": req.plan_type,
+                "cycle_start_date": start.isoformat(),
+                "cycle_end_date": end.isoformat(),
+                "payment_status": "PAID",
+                "quota_total": quota_total,
+                "quota_delivered": 0,
+                "quota_pending": quota_total,
+                "current_batch_state": "WAITING_FOR_CLIENT_SHOTS",
+                "webpage_status": "PUBLISHED",
+            }
+        )
+        return {**entry, "status_badge": compute_ledger_badge(entry)}
+
+    @app.post("/api/crm/heartbeat/run")
+    async def crm_run_heartbeat(
+        request: Request, admin: dict[str, Any] = Depends(require_admin)
+    ) -> dict[str, Any]:
+        ref_dt: Optional[datetime] = None
+        try:
+            body = await request.json()
+            if body.get("reference_datetime"):
+                ref_dt = datetime.fromisoformat(body["reference_datetime"])
+        except Exception:
+            ref_dt = None
+
+        result = run_daily_heartbeat(state_store=state_store, reference_datetime=ref_dt)
+        state_store.record_audit_log(
+            username=admin["sub"],
+            role=admin["role"],
+            action="CRM_ALERT_SENT",
+            ip_address=request.client.host if request.client else "unknown",
+            detail={"alerts_sent": result["alerts_sent_count"]},
+        )
+        return result
+
+    @app.post("/api/crm/payment-receipt")
+    async def crm_payment_receipt(
+        request: Request, admin: dict[str, Any] = Depends(require_admin)
+    ) -> dict[str, Any]:
+        try:
+            body = await request.json()
+            req = PaymentReceiptRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
+        pay_date = date.fromisoformat(req.payment_date) if req.payment_date else None
+        try:
+            res = record_upi_payment_and_reset_quota(
+                state_store=state_store,
+                client_id=req.client_id,
+                payment_date=pay_date,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        state_store.record_audit_log(
+            username=admin["sub"],
+            role=admin["role"],
+            action="WEBPAGE_STATUS_CHANGE",
+            client_id=req.client_id,
+            detail={"webpage_status": "PUBLISHED", "payment_status": "PAID"},
+        )
+        return res
+
+    @app.post("/api/crm/send-delivery/{client_id}")
+    async def crm_send_delivery(
+        client_id: str, admin: dict[str, Any] = Depends(require_admin)
+    ) -> dict[str, Any]:
+        row = state_store.get_ledger_entry(client_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Ledger entry not found")
+        gw = WhatsAppGateway()
+        alert = gw.send_bilingual(
+            state_store=state_store,
+            client_id=client_id,
+            to_whatsapp=row["primary_whatsapp"],
+            template_key="batch_delivery",
+            variables={
+                "business_name": row["business_name"],
+                "batch_count": max(1, int(row["quota_delivered"])),
+                "drive_link": f"https://drive.suresalez.in/{row['slug']}",
+            },
+        )
+        state_store.record_audit_log(
+            username=admin["sub"],
+            role=admin["role"],
+            action="CRM_ALERT_SENT",
+            client_id=client_id,
+            detail={"template_key": "batch_delivery"},
+        )
+        return alert
+
+    # Automated Vendor Web Pages (public directory)
+    @app.post("/api/webhook/publish-page", status_code=status.HTTP_201_CREATED)
+    async def publish_vendor_page(request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+            spec = VendorWebpageSpec.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        saved = state_store.upsert_vendor_webpage(spec.model_dump())
+        return {"status": "published", "url": f"/shops/{spec.slug}", "page": saved}
+
+    @app.get("/shops/{slug}", response_class=HTMLResponse)
+    async def vendor_page_view(request: Request, slug: str) -> HTMLResponse:
+        page = state_store.get_vendor_webpage(slug)
+        if page is None:
+            raise HTTPException(status_code=404, detail=f"Shop {slug!r} not found")
+        ledger = state_store.get_ledger_by_slug(slug)
+        webpage_status = ledger["webpage_status"] if ledger else "PUBLISHED"
+        clean_wa = "".join(c for c in page["whatsapp_number"] if c.isdigit())
+        wa_link = f"https://wa.me/{clean_wa}?text=Hi%20{page['business_name'].replace(' ', '%20')}!"
+        return templates.TemplateResponse(
+            request=request,
+            name="vendor_page.html",
+            context={
+                "page": page,
+                "webpage_status": webpage_status,
+                "wa_link": wa_link,
+            },
+        )
+
+    # 45-Second Store Video Workflow
+    @app.get("/video-studio", response_class=HTMLResponse)
+    async def video_studio_page(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request=request,
+            name="video_studio.html",
+            context={
+                "segments": STANDARD_45S_SEGMENTS,
+                "projects": state_store.list_video_projects(),
+            },
+        )
+
+    @app.post("/api/video/projects", status_code=status.HTTP_201_CREATED)
+    async def create_video_project(request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+            req = StoreVideoProjectCreate.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        client = state_store.get_client(req.client_id)
+        folder = client["folder_name"] if client else f"video_{req.client_id}"
+        staging_dir = studio_config.staging_dir / folder
+        pkg = generate_45s_video_package(
+            staging_client_dir=staging_dir,
+            client_id=req.client_id,
+            business_name=req.business_name,
+            locality=req.locality,
+            offer_text=req.offer_text,
+            usp_text=req.usp_text,
+        )
+        state_store.save_video_project(pkg)
+        return pkg
+
+    # 1-Page Printable Field Pitch Card
+    @app.get("/pitch-card", response_class=HTMLResponse)
+    async def pitch_card_page(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(request=request, name="pitch_card.html", context={})
 
     return app
 

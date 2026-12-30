@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}45-Second Store Video Studio — SureSalez ConCreate{% endblock %}
+
+{% block content %}
+<div class="mb-6">
+  <h2 class="text-2xl font-bold text-white">Standardized 45-Second Store Video Workflow</h2>
+  <p class="text-xs text-slate-400 mt-1">5-Segment Script &middot; Bilingual English + Marathi UTF-8 <code>.srt</code> Subtitles &middot; FFmpeg-Ready Manifest</p>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <section class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5">
+    <h3 class="text-sm font-semibold text-amber-400 uppercase tracking-wider mb-3">5-Segment 45s Script Blueprint</h3>
+    <div class="space-y-2.5 text-xs">
+      {% for seg in segments %}
+      <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between">
+        <div>
+          <div class="font-semibold text-white">{{ seg.segment_index }}. {{ seg.title }}</div>
+          <div class="text-[11px] font-mono text-slate-400">{{ seg.start_tc }} &rarr; {{ seg.end_tc }}</div>
+        </div>
+        <span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold">{{ seg.duration_sec }}s</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+    <h3 class="text-sm font-semibold text-white">Generate 45s Video Assembly Package</h3>
+    <form id="vid-form" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+      <input name="client_id" required placeholder="Client ID (e.g. SS001)" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white" />
+      <input name="business_name" required placeholder="Business Name" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white" />
+      <input name="locality" required placeholder="Locality" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white" />
+      <input name="offer_text" required placeholder="Offer Text (e.g. 20% OFF)" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white" />
+      <input name="usp_text" required placeholder="USP / Highlight" class="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white" />
+      <button type="submit" class="sm:col-span-2 py-2.5 rounded-lg text-sm font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+        Generate Manifest + EN/MR .SRT Subtitles
+      </button>
+    </form>
+    <div id="vid-result" class="hidden rounded-lg p-3 bg-emerald-500/15 border border-emerald-500/30 text-xs font-mono text-emerald-200"></div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById("vid-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const res = await fetch("/api/video/projects", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(Object.fromEntries(fd.entries())),
+  });
+  const d = await res.json();
+  const box = document.getElementById("vid-result");
+  box.classList.remove("hidden");
+  box.textContent = `Generated ${d.project_id} | SRT UTF-8 Verified: ${d.srt_utf8_verified} | Path: ${d.subtitle_srt_path}`;
+});
+</script>
+{% endblock %}

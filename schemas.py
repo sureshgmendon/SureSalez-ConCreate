@@ -983,3 +983,119 @@ class ClientApprovalAction(BaseModel):
 
     decision: Literal["approved", "changes_requested"]
     client_note: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Sprint 10: RBAC Security, Client Ledger CRM, Vendor Pages & 45s Video
+# ---------------------------------------------------------------------------
+
+PlanType = Literal[
+    "monthly_900",
+    "yearly_9000_96posts",
+    "yearly_9000_144posts",
+    "directory_only_499",
+    "creative_pack_2500",
+]
+
+PaymentStatus = Literal["PAID", "PENDING_RENEWAL", "GRACE_PERIOD", "EXPIRED"]
+BatchState = Literal["WAITING_FOR_CLIENT_SHOTS", "READY_FOR_SHOOT", "IN_DESIGN", "DISPATCHED"]
+WebpageStatus = Literal["PUBLISHED", "DRAFT_EXPIRED"]
+
+
+class LoginRequest(BaseModel):
+    model_config = STRICT_CONFIG
+
+    username: str
+    password: str
+
+
+class PasswordChangeRequest(BaseModel):
+    model_config = STRICT_CONFIG
+
+    current_password: str
+    new_password: str = Field(min_length=8)
+
+
+class ClientLedgerCreate(BaseModel):
+    model_config = STRICT_CONFIG
+
+    client_id: str
+    business_name: str
+    slug: str
+    locality: str
+    target_city: str
+    primary_whatsapp: str
+    business_category: str
+    plan_type: PlanType = "monthly_900"
+    cycle_start_date: Optional[str] = None
+    quota_total: Optional[int] = None
+
+
+class ClientLedgerEntry(BaseModel):
+    model_config = STRICT_CONFIG
+
+    client_id: str
+    business_name: str
+    slug: str
+    locality: str
+    target_city: str
+    primary_whatsapp: str
+    business_category: str
+    plan_type: PlanType
+    cycle_start_date: str
+    cycle_end_date: str
+    payment_status: PaymentStatus
+    quota_total: int
+    quota_delivered: int
+    quota_pending: int
+    current_batch_state: BatchState
+    last_partial_delivery_at: Optional[str] = None
+    grace_period_started_at: Optional[str] = None
+    webpage_status: WebpageStatus
+    status_badge: Literal["YELLOW", "GREEN", "RED", "GREY"] = "YELLOW"
+
+
+class PaymentReceiptRequest(BaseModel):
+    model_config = STRICT_CONFIG
+
+    client_id: str
+    payment_date: Optional[str] = None
+
+
+class WhatsAppAlertLog(BaseModel):
+    model_config = STRICT_CONFIG
+
+    notification_id: str
+    client_id: str
+    to_whatsapp: str
+    template_key: str
+    message_en: str
+    message_hi: str
+    delivery_status: str
+    created_at: str
+
+
+class VendorWebpageSpec(BaseModel):
+    model_config = STRICT_CONFIG
+
+    slug: str
+    client_id: str
+    business_name: str
+    locality: str
+    target_city: str
+    whatsapp_number: str
+    business_category: str
+    offer_headline: str
+    products: list[str] = Field(default_factory=list)
+    youtube_embed_url: Optional[str] = None
+    primary_hex: str = "#1E3A8A"
+
+
+class StoreVideoProjectCreate(BaseModel):
+    model_config = STRICT_CONFIG
+
+    client_id: str
+    business_name: str
+    locality: str
+    offer_text: str
+    usp_text: str

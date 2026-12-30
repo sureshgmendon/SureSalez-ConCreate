@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% block title %}Client Tracker & Bilingual WhatsApp CRM — SureSalez ConCreate{% endblock %}
+
+{% block content %}
+{% if must_change_password %}
+<div class="mb-5 rounded-xl px-4 py-3 text-sm font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+  &#9888;&#65039; Security Notice: Replace all default/demo passwords before production deployment.
+</div>
+{% endif %}
+
+<div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+  <div>
+    <h2 class="text-2xl font-bold text-white">Client Tracker &amp; Daily 10 AM Bilingual WhatsApp CRM</h2>
+    <p class="text-xs text-slate-400 mt-1">Admin-Only Relational Ledger &middot; 48-Hour Grace Period &middot; Audit Logs</p>
+  </div>
+  <button onclick="runHeartbeat()" class="px-4 py-2 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+    [ Run 10 AM Heartbeat Now ]
+  </button>
+</div>
+
+<div id="crm-toast" class="hidden mb-4 rounded-lg px-4 py-3 text-xs font-medium border"></div>
+
+<!-- Ledger Table -->
+<div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden mb-6">
+  <div class="px-5 py-3 border-b border-slate-800 font-semibold text-sm text-white">Client Ledger ({{ rows | length }})</div>
+  <div class="overflow-x-auto">
+    <table class="w-full text-left text-xs border-collapse">
+      <thead class="bg-slate-950/60 text-slate-400 uppercase tracking-wider">
+        <tr>
+          <th class="px-4 py-2.5">Client / City</th>
+          <th class="px-4 py-2.5">Plan</th>
+          <th class="px-4 py-2.5">Status</th>
+          <th class="px-4 py-2.5">Quota</th>
+          <th class="px-4 py-2.5">Cycle End</th>
+          <th class="px-4 py-2.5">Webpage</th>
+          <th class="px-4 py-2.5 text-right">Actions</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-800">
+        {% for r in rows %}
+        <tr>
+          <td class="px-4 py-3"><div class="font-semibold text-white">{{ r.business_name }}</div><div class="text-slate-400">{{ r.locality }}, {{ r.target_city }}</div></td>
+          <td class="px-4 py-3 font-mono text-slate-300">{{ r.plan_type }}</td>
+          <td class="px-4 py-3">
+            <span class="px-2 py-0.5 rounded-full font-bold
+              {% if r.status_badge == 'GREEN' %}bg-emerald-500/20 text-emerald-300
+              {% elif r.status_badge == 'RED' %}bg-rose-500/20 text-rose-300
+              {% elif r.status_badge == 'GREY' %}bg-slate-700 text-slate-300
+              {% else %}bg-amber-500/20 text-amber-300{% endif %}">
+              {{ r.status_badge }} &middot; {{ r.payment_status }}
+            </span>
+          </td>
+          <td class="px-4 py-3 font-mono text-white">{{ r.quota_delivered }} / {{ r.quota_total }}</td>
+          <td class="px-4 py-3 font-mono text-slate-300">{{ r.cycle_end_date }}</td>
+          <td class="px-4 py-3"><a href="/shops/{{ r.slug }}" class="underline text-cyan-300">{{ r.webpage_status }}</a></td>
+          <td class="px-4 py-3 text-right space-x-1">
+            <button onclick="recordPayment('{{ r.client_id }}')" class="px-2 py-1 rounded bg-emerald-500 text-slate-950 font-semibold">UPI Paid</button>
+            <button onclick="sendDelivery('{{ r.client_id }}')" class="px-2 py-1 rounded bg-slate-800 text-slate-200 border border-slate-700">Send Alert</button>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="px-4 py-8 text-center text-slate-500">No ledger entries yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Bilingual WhatsApp Alerts & Audit Logs -->
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+  <section class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400 mb-3">Bilingual WhatsApp Delivery Log ({{ alerts | length }})</h3>
+    <div class="space-y-2 max-h-72 overflow-y-auto">
+      {% for a in alerts %}
+      <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] space-y-1">
+        <div class="flex justify-between font-mono"><span class="text-amber-300">{{ a.template_key }}</span><span class="text-slate-400">{{ a.delivery_status }}</span></div>
+        <div class="text-slate-200">EN: {{ a.message_en }}</div>
+        <div class="text-emerald-200">HI: {{ a.message_hi }}</div>
+      </div>
+      {% else %}
+      <p class="text-xs text-slate-500">No WhatsApp notifications logged yet.</p>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400 mb-3">Security Audit Trail ({{ audit_logs | length }})</h3>
+    <div class="space-y-1.5 max-h-72 overflow-y-auto text-[11px] font-mono">
+      {% for log in audit_logs %}
+      <div class="p-2 rounded bg-slate-950 border border-slate-800 flex justify-between">
+        <span class="text-white">{{ log.action }} <span class="text-slate-400">({{ log.username }}/{{ log.role }})</span></span>
+        <span class="text-slate-500">{{ log.timestamp[:19] }}</span>
+      </div>
+      {% else %}
+      <p class="text-xs text-slate-500">No audit entries yet.</p>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function crmToast(msg, ok=true) {
+  const el = document.getElementById("crm-toast");
+  el.textContent = msg;
+  el.className = "mb-4 rounded-lg px-4 py-3 text-xs font-medium border " + (ok ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30" : "bg-rose-500/15 text-rose-200 border-rose-500/30");
+}
+async function runHeartbeat() {
+  const res = await fetch("/api/crm/heartbeat/run", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
+  const d = await res.json();
+  crmToast(`Heartbeat checked ${d.clients_checked} client(s), sent ${d.alerts_sent_count} alert(s).`);
+  setTimeout(() => window.location.reload(), 700);
+}
+async function recordPayment(cid) {
+  await fetch("/api/crm/payment-receipt", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({client_id: cid}) });
+  crmToast(`UPI payment confirmed & quota reset for ${cid}.`);
+  setTimeout(() => window.location.reload(), 700);
+}
+async function sendDelivery(cid) {
+  await fetch(`/api/crm/send-delivery/${encodeURIComponent(cid)}`, { method: "POST" });
+  crmToast(`Batch delivery WhatsApp alert queued for ${cid}.`);
+  setTimeout(() => window.location.reload(), 700);
+}
+</script>
+{% endblock %}
