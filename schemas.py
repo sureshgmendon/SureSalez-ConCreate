@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 STRICT_CONFIG = ConfigDict(extra="forbid", strict=True)
 
@@ -269,3 +269,128 @@ class CutoutRefineOptions(BaseModel):
 
     bg_threshold_sensitivity: int = Field(default=45, ge=0, le=100)
     edge_feather_radius: float = Field(default=1.5, ge=0.0, le=10.0)
+
+
+# ---------------------------------------------------------------------------
+# Sprint 3: Multi-City Calendar, 5-Step Wizard & Editable Master Prompt
+# ---------------------------------------------------------------------------
+
+PostCategory = Literal[
+    "product_spotlight",
+    "new_arrival",
+    "sale_offer_combo",
+    "festival_greeting",
+    "event_milestone",
+    "customer_love",
+    "quick_tip",
+    "store_visit_booking",
+]
+
+TargetGender = Literal["Female", "Male", "Unisex / All", "Kids"]
+
+TargetAgeBracket = Literal[
+    "Kids (0-12)",
+    "Teens (13-17)",
+    "Young Adults (18-23)",
+    "Adults (24-34)",
+    "Mature Adults (35-54)",
+    "Seniors (55+)",
+]
+
+SUB_WIZARD_REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
+    "product_spotlight": ("surface_stand_style", "lighting_mood", "framing_view"),
+    "new_arrival": ("collection_name", "launch_hook", "stock_tag"),
+    "sale_offer_combo": ("discount_amount", "offer_badge_style", "urgency_line"),
+    "festival_greeting": ("festival_name", "cultural_mood", "festive_props"),
+    "event_milestone": ("milestone_title", "milestone_metric", "celebration_style"),
+    "customer_love": ("review_quote", "customer_label", "trust_badge"),
+    "quick_tip": ("tip_title", "styling_or_care_tip", "save_share_hook"),
+    "store_visit_booking": ("visit_cta", "booking_slot_note", "whatsapp_prompt"),
+}
+
+
+class PreProductionPlan(BaseModel):
+    """Validated 5-Step Pre-Production Plan for a single poster calendar slot."""
+
+    model_config = STRICT_CONFIG
+
+    # Step 1: Product & Shots (Strict 1-to-3 Product-Per-Poster Rule)
+    product_name: str
+    product_type: str
+    product_material: str
+    selected_shots: list[str] = Field(min_length=1, max_length=3)
+
+    # Step 2: Target Gender
+    target_genders: list[TargetGender] = Field(min_length=1)
+
+    # Step 3: Non-Overlapping Age Brackets + Senior Readability
+    target_age_brackets: list[TargetAgeBracket] = Field(min_length=1)
+    senior_readability_mode: bool = False
+
+    # Step 4: Post Category
+    post_type: PostCategory
+
+    # Step 5: Mini Sub-Wizard Parameters
+    sub_wizard_params: dict[str, str]
+
+    # Execution & Scheduling Metadata
+    automation_mode: Literal["hands_free", "designer_wizard"] = "hands_free"
+    target_city: str
+    scheduled_date: str
+    is_festival_slot: bool = False
+
+    # Visible Editable Master Prompt & Locked Negative Guardrail
+    master_prompt: str = ""
+    negative_prompt: str = ""
+
+    # Multi-Platform Aspect Ratios
+    aspect_ratios: list[str] = Field(
+        default_factory=lambda: ["4:5", "9:16", "1:1"]
+    )
+
+    @field_validator("product_name", "product_type", "product_material", "target_city", "scheduled_date")
+    @classmethod
+    def _non_empty_str(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Field must not be empty")
+        return v.strip()
+
+    @field_validator("selected_shots")
+    @classmethod
+    def _validate_shot_bounds(cls, v: list[str]) -> list[str]:
+        cleaned = [s.strip() for s in v if s.strip()]
+        if len(cleaned) < 1 or len(cleaned) > 3:
+            raise ValueError(
+                "Strict 1-to-3 Product-Per-Poster Rule: selected_shots must contain 1 to 3 shots"
+            )
+        return cleaned
+
+    @model_validator(mode="after")
+    def _enforce_senior_mode_and_sub_wizard(self) -> PreProductionPlan:
+        # Automatically enable Senior Readability Mode when Seniors (55+) is selected
+        if "Seniors (55+)" in self.target_age_brackets:
+            self.senior_readability_mode = True
+
+        # Validate required keys for the selected category's mini sub-wizard
+        required_keys = SUB_WIZARD_REQUIRED_KEYS[self.post_type]
+        missing = [k for k in required_keys if not self.sub_wizard_params.get(k, "").strip()]
+        if missing:
+            raise ValueError(
+                f"Sub-wizard for post_type {self.post_type!r} missing required fields: {missing}"
+            )
+        return self
+
+
+class CalendarGenerateRequest(BaseModel):
+    model_config = STRICT_CONFIG
+
+    target_city: str
+    start_date: str
+    plan_duration: Literal["30_days", "12_months"] = "30_days"
+    posts_per_month: Literal[8, 12] = 8
+
+
+class AutofillSlotRequest(BaseModel):
+    model_config = STRICT_CONFIG
+
+    slot_id: str

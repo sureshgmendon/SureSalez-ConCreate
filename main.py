@@ -15,6 +15,11 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
 from brand_vault import build_brand_vault
+from calendar_engine import (
+    generate_content_calendar,
+    get_city_market_info,
+    load_markets_registry,
+)
 from config import (
     PROJECT_ROOT,
     StudioConfig,
@@ -27,13 +32,22 @@ from preflight_engine import (
     refine_existing_cutout,
     run_preflight_processing,
 )
+from prompt_synthesizer import (
+    LOCKED_NEGATIVE_PROMPT,
+    autofill_plan_from_client,
+    synthesize_master_prompt,
+)
 from schemas import (
+    AutofillSlotRequest,
     BrandColors,
+    CalendarGenerateRequest,
     CatalogItem,
     ClientProfileMeta,
     CutoutRefineOptions,
     ImagePrepOptions,
+    PreProductionPlan,
     SeasonalDiscount,
+    SUB_WIZARD_REQUIRED_KEYS,
     TargetAudience,
     TargetMarket,
 )
@@ -779,6 +793,243 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
         return {
             "status": "READY_FOR_PLANNING",
             "client_id": client_id,
+            "client": updated,
+        }
+
+    # ------------------------------------------------------------------
+    # Sprint 3: Multi-City Calendar, 5-Step Wizard & Editable Master Prompt
+    # ------------------------------------------------------------------
+
+    def _load_client_meta_dict(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        meta_dict: dict[str, Any] = {}
+        if client.get("meta_path"):
+            mp = Path(client["meta_path"])
+            if mp.exists():
+                try:
+                    meta_dict = json.loads(mp.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    meta_dict = {}
+        meta_dict.setdefault("client_id", client_id)
+        meta_dict.setdefault("business_name", client.get("business_name") or client_id)
+        if client.get("primary_hex") and client.get("secondary_hex") and client.get("accent_hex"):
+            meta_dict["brand_colors"] = {
+                "primary_hex": client["primary_hex"],
+                "secondary_hex": client["secondary_hex"],
+                "accent_hex": client["accent_hex"],
+            }
+        return meta_dict
+
+    @app.get("/api/markets")
+    async def get_markets_api() -> dict[str, Any]:
+        return load_markets_registry()
+
+    @app.get("/planner/{client_id}", response_class=HTMLResponse)
+    async def planner_page(request: Request, client_id: str) -> HTMLResponse:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        markets = load_markets_registry()
+        city_names = list(markets["cities"].keys())
+        shots = [r["filename"] for r in _get_client_shots(client_id)]
+        calendar_slots = state_store.list_content_calendar(client_id)
+        plans_map = {p["slot_id"]: p for p in state_store.list_planning_specs(client_id)}
+        return templates.TemplateResponse(
+            request=request,
+            name="planner.html",
+            context={
+                "client": client,
+                "cities": city_names,
+                "today_iso": datetime.now().strftime("%Y-%m-%d"),
+                "shots_json": json.dumps(shots),
+                "slots_json": json.dumps(calendar_slots),
+                "plans_json": json.dumps(plans_map),
+                "sub_wizard_keys_json": json.dumps(
+                    {k: list(v) for k, v in SUB_WIZARD_REQUIRED_KEYS.items()}
+                ),
+                "negative_prompt": LOCKED_NEGATIVE_PROMPT,
+            },
+        )
+
+    @app.post("/api/planner/{client_id}/calendar/generate")
+    async def planner_generate_calendar(client_id: str, request: Request) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            req = CalendarGenerateRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        meta_dict = _load_client_meta_dict(client_id)
+        try:
+            slots = generate_content_calendar(
+                client_meta=meta_dict,
+                target_city=req.target_city,
+                start_date=req.start_date,
+                plan_duration=req.plan_duration,
+                posts_per_month=req.posts_per_month,
+            )
+            market_info = get_city_market_info(req.target_city)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        saved_slots = state_store.replace_content_calendar(client_id, slots)
+
+        # Auto-fill hands-free plans for every generated slot
+        available_shots = [r["filename"] for r in _get_client_shots(client_id)]
+        plans_map: dict[str, Any] = {}
+        for slot in saved_slots:
+            plan = autofill_plan_from_client(meta_dict, slot, available_shots, market_info)
+            spec = state_store.upsert_planning_spec(
+                slot_id=slot["slot_id"],
+                client_id=client_id,
+                plan=plan.model_dump(),
+                master_prompt=plan.master_prompt,
+                negative_prompt=plan.negative_prompt,
+            )
+            plans_map[slot["slot_id"]] = spec
+
+        return {
+            "client_id": client_id,
+            "target_city": market_info["city_name"],
+            "plan_duration": req.plan_duration,
+            "slot_count": len(saved_slots),
+            "festival_count": sum(1 for s in saved_slots if s["is_festival"]),
+            "slots": state_store.list_content_calendar(client_id),
+            "plans": plans_map,
+        }
+
+    @app.get("/api/planner/{client_id}/calendar")
+    async def planner_get_calendar(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        slots = state_store.list_content_calendar(client_id)
+        plans_map = {p["slot_id"]: p for p in state_store.list_planning_specs(client_id)}
+        return {"client_id": client_id, "slots": slots, "plans": plans_map}
+
+    @app.post("/api/planner/{client_id}/autofill")
+    async def planner_autofill_slot(client_id: str, request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+            req = AutofillSlotRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        slot = state_store.get_calendar_slot(client_id, req.slot_id)
+        if slot is None:
+            raise HTTPException(status_code=404, detail=f"Calendar slot {req.slot_id!r} not found")
+
+        meta_dict = _load_client_meta_dict(client_id)
+        market_info = get_city_market_info(slot["target_city"])
+        available_shots = [r["filename"] for r in _get_client_shots(client_id)]
+        plan = autofill_plan_from_client(meta_dict, slot, available_shots, market_info)
+        spec = state_store.upsert_planning_spec(
+            slot_id=slot["slot_id"],
+            client_id=client_id,
+            plan=plan.model_dump(),
+            master_prompt=plan.master_prompt,
+            negative_prompt=plan.negative_prompt,
+        )
+        return {"slot": slot, "spec": spec}
+
+    @app.post("/api/planner/{client_id}/synthesize-prompt")
+    async def planner_synthesize_prompt(client_id: str, request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+            plan = PreProductionPlan.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        meta_dict = _load_client_meta_dict(client_id)
+        try:
+            market_info = get_city_market_info(plan.target_city)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        master_prompt, negative_prompt = synthesize_master_prompt(meta_dict, plan, market_info)
+        return {
+            "master_prompt": master_prompt,
+            "negative_prompt": negative_prompt,
+            "senior_readability_mode": plan.senior_readability_mode,
+        }
+
+    @app.post("/api/planner/{client_id}/slots/{slot_id}/save")
+    async def planner_save_slot(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        slot = state_store.get_calendar_slot(client_id, slot_id)
+        if slot is None:
+            raise HTTPException(status_code=404, detail=f"Calendar slot {slot_id!r} not found")
+        try:
+            body = await request.json()
+            plan = PreProductionPlan.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        meta_dict = _load_client_meta_dict(client_id)
+        market_info = get_city_market_info(plan.target_city)
+        default_master, locked_neg = synthesize_master_prompt(meta_dict, plan, market_info)
+        final_master = plan.master_prompt.strip() or default_master
+        final_neg = locked_neg
+        plan.master_prompt = final_master
+        plan.negative_prompt = final_neg
+
+        spec = state_store.upsert_planning_spec(
+            slot_id=slot_id,
+            client_id=client_id,
+            plan=plan.model_dump(),
+            master_prompt=final_master,
+            negative_prompt=final_neg,
+        )
+        return {"status": "saved", "slot_id": slot_id, "spec": spec}
+
+    @app.post("/api/planner/{client_id}/approve")
+    async def planner_approve(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        slots = state_store.list_content_calendar(client_id)
+        specs = state_store.list_planning_specs(client_id)
+        if not slots or not specs:
+            raise HTTPException(
+                status_code=400,
+                detail="Generate a content calendar and save at least one slot plan before approving",
+            )
+
+        staging_dir = studio_config.staging_dir / client["folder_name"]
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        spec_path = staging_dir / "stage2_planning_spec.json"
+        snapshot = {
+            "client_id": client_id,
+            "folder_name": client["folder_name"],
+            "exported_at": datetime.now().isoformat(),
+            "calendar_slot_count": len(slots),
+            "planning_spec_count": len(specs),
+            "slots": slots,
+            "specs": specs,
+        }
+        spec_path.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+
+        state_store.transition_client_status(client_id, "READY_FOR_PHOTOGRAPHY")
+        updated = state_store.get_client(client_id)
+        return {
+            "status": "READY_FOR_PHOTOGRAPHY",
+            "client_id": client_id,
+            "spec_path": str(spec_path),
             "client": updated,
         }
 

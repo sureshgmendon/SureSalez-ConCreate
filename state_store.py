@@ -107,6 +107,33 @@ class StateStore:
                         UNIQUE(client_id, shot_name),
                         FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
                     );
+
+                    CREATE TABLE IF NOT EXISTS content_calendars (
+                        slot_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        target_city TEXT NOT NULL,
+                        plan_duration TEXT NOT NULL,
+                        scheduled_date TEXT NOT NULL,
+                        is_festival INTEGER NOT NULL DEFAULT 0,
+                        festival_name TEXT NOT NULL DEFAULT '',
+                        cultural_mood TEXT NOT NULL DEFAULT '',
+                        festive_props TEXT NOT NULL DEFAULT '',
+                        post_type TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'PLANNED',
+                        updated_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS planning_specs (
+                        slot_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        plan_json TEXT NOT NULL,
+                        master_prompt TEXT NOT NULL,
+                        negative_prompt TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE,
+                        FOREIGN KEY (slot_id) REFERENCES content_calendars(slot_id) ON DELETE CASCADE
+                    );
                     """
                 )
                 conn.commit()
@@ -298,7 +325,11 @@ class StateStore:
         current_status = client_row["status"] if client_row else "ACTIVE_PARTIAL"
         schema_valid = bool(client_row["schema_valid"]) if client_row else False
 
-        if current_status not in ("READY_FOR_PREFLIGHT", "READY_FOR_PLANNING"):
+        if current_status not in (
+            "READY_FOR_PREFLIGHT",
+            "READY_FOR_PLANNING",
+            "READY_FOR_PHOTOGRAPHY",
+        ):
             new_status = "VERIFIED" if (schema_valid and photo_count > 0) else "ACTIVE_PARTIAL"
         else:
             new_status = current_status
@@ -438,6 +469,7 @@ class StateStore:
             "VERIFIED",
             "READY_FOR_PREFLIGHT",
             "READY_FOR_PLANNING",
+            "READY_FOR_PHOTOGRAPHY",
         }
         if status not in allowed:
             raise ValueError(f"Unsupported status {status!r}; expected one of {allowed}")
@@ -536,6 +568,153 @@ class StateStore:
                     (client_id,),
                 ).fetchall()
                 return [self._decode_preflight_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Sprint 3: Content Calendars & Pre-Production Planning Specs
+    # ------------------------------------------------------------------
+
+    def replace_content_calendar(
+        self, client_id: str, slots: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM planning_specs WHERE client_id = ?", (client_id,))
+                conn.execute("DELETE FROM content_calendars WHERE client_id = ?", (client_id,))
+                for slot in slots:
+                    conn.execute(
+                        """
+                        INSERT INTO content_calendars (
+                            slot_id, client_id, target_city, plan_duration, scheduled_date,
+                            is_festival, festival_name, cultural_mood, festive_props,
+                            post_type, status, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            slot["slot_id"],
+                            client_id,
+                            slot["target_city"],
+                            slot["plan_duration"],
+                            slot["scheduled_date"],
+                            1 if slot.get("is_festival") else 0,
+                            slot.get("festival_name", ""),
+                            slot.get("cultural_mood", ""),
+                            slot.get("festive_props", ""),
+                            slot["post_type"],
+                            slot.get("status", "PLANNED"),
+                            now,
+                        ),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        return self.list_content_calendar(client_id)
+
+    def _decode_calendar_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["is_festival"] = bool(data["is_festival"])
+        return data
+
+    def list_content_calendar(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM content_calendars WHERE client_id = ? ORDER BY scheduled_date ASC, slot_id ASC",
+                    (client_id,),
+                ).fetchall()
+                return [self._decode_calendar_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_calendar_slot(self, client_id: str, slot_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM content_calendars WHERE client_id = ? AND slot_id = ?",
+                    (client_id, slot_id),
+                ).fetchone()
+                return self._decode_calendar_row(row) if row else None
+            finally:
+                conn.close()
+
+    def upsert_planning_spec(
+        self,
+        *,
+        slot_id: str,
+        client_id: str,
+        plan: dict[str, Any],
+        master_prompt: str,
+        negative_prompt: str,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO planning_specs (
+                        slot_id, client_id, plan_json, master_prompt, negative_prompt, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(slot_id) DO UPDATE SET
+                        plan_json = excluded.plan_json,
+                        master_prompt = excluded.master_prompt,
+                        negative_prompt = excluded.negative_prompt,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        slot_id,
+                        client_id,
+                        json.dumps(plan),
+                        master_prompt,
+                        negative_prompt,
+                        now,
+                    ),
+                )
+                conn.execute(
+                    "UPDATE content_calendars SET status = 'CONFIGURED', updated_at = ? WHERE slot_id = ?",
+                    (now, slot_id),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM planning_specs WHERE slot_id = ?", (slot_id,)
+                ).fetchone()
+                return self._decode_planning_row(row)
+            finally:
+                conn.close()
+
+    def _decode_planning_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["plan"] = json.loads(data.pop("plan_json"))
+        return data
+
+    def get_planning_spec(self, client_id: str, slot_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM planning_specs WHERE client_id = ? AND slot_id = ?",
+                    (client_id, slot_id),
+                ).fetchone()
+                return self._decode_planning_row(row) if row else None
+            finally:
+                conn.close()
+
+    def list_planning_specs(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM planning_specs WHERE client_id = ? ORDER BY updated_at ASC",
+                    (client_id,),
+                ).fetchall()
+                return [self._decode_planning_row(r) for r in rows]
             finally:
                 conn.close()
 

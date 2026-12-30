@@ -1,0 +1,227 @@
+{
+  "version": "1.0.0",
+  "pan_india_events": [
+    {
+      "name": "New Year's Day",
+      "month": 1,
+      "day": 1,
+      "end_day": 1,
+      "cultural_mood": "Fresh beginnings, bright celebratory optimism",
+      "festive_props": "Gold confetti accents, minimalist bokeh lights, festive ribbon"
+    },
+    {
+      "name": "Makar Sankranti / Pongal",
+      "month": 1,
+      "day": 13,
+      "end_day": 16,
+      "cultural_mood": "Harvest warmth, sun-lit auspicious joy",
+      "festive_props": "Colorful kites, marigold garlands, brass urli, sugarcane accents"
+    },
+    {
+      "name": "Republic Day",
+      "month": 1,
+      "day": 26,
+      "end_day": 26,
+      "cultural_mood": "Proud Indian heritage, crisp tri-color elegance",
+      "festive_props": "Subtle saffron-white-green silk ribbons, brass accents"
+    },
+    {
+      "name": "Independence Day",
+      "month": 8,
+      "day": 15,
+      "end_day": 15,
+      "cultural_mood": "Contemporary Indian pride, celebratory minimalism",
+      "festive_props": "Subtle tri-color floral touches, warm ivory linen backdrop"
+    },
+    {
+      "name": "Navratri",
+      "month": 10,
+      "day": 11,
+      "end_day": 19,
+      "cultural_mood": "Vibrant rhythmic energy, jewel-toned glamour",
+      "festive_props": "Painted dandiya sticks, mirror-work textiles, warm diyas"
+    },
+    {
+      "name": "Dasara / Dussehra",
+      "month": 10,
+      "day": 20,
+      "end_day": 20,
+      "cultural_mood": "Auspicious triumph, regal festive warmth",
+      "festive_props": "Marigold toran, brass lamps, silk drape"
+    },
+    {
+      "name": "Diwali",
+      "month": 11,
+      "day": 8,
+      "end_day": 8,
+      "cultural_mood": "Grand festival of lights, luminous luxury",
+      "festive_props": "Glowing clay diyas, rangoli accents, warm fairy lights, marigold"
+    },
+    {
+      "name": "Eid / Ramzan",
+      "month": 3,
+      "day": 20,
+      "end_day": 21,
+      "cultural_mood": "Serene crescent elegance, emerald & gold celebration",
+      "festive_props": "Brass lanterns, crescent motif, ivory jasmine, velvet drape"
+    },
+    {
+      "name": "Indian Wedding Season",
+      "month": 11,
+      "day": 18,
+      "end_day": 28,
+      "cultural_mood": "Royal bridal grandeur, rich heirloom texture",
+      "festive_props": "Rose petals, antique brass tray, zari silk fabric"
+    }
+  ],
+  "cities": {
+    "Mumbai (MMR), Maharashtra": {
+      "city_key": "mumbai",
+      "state": "Maharashtra",
+      "languages": ["en", "mr", "hi"],
+      "vibe": "fast_paced_commercial_glam",
+      "tone_description": "Bold, cosmopolitan, high-energy luxury with glossy retail polish",
+      "regional_festivals": [
+        {
+          "name": "Gudi Padwa",
+          "month": 3,
+          "day": 19,
+          "end_day": 19,
+          "cultural_mood": "Maharashtrian new year prosperity and festive brightness",
+          "festive_props": "Gudi kalash motif, mango leaves, Paithani silk border, marigold"
+        },
+        {
+          "name": "Ganesh Chaturthi",
+          "month": 9,
+          "day": 14,
+          "end_day": 24,
+          "cultural_mood": "Grand devotional joy, warm golden festive radiance",
+          "festive_props": "Hibiscus flowers, modak brass plate, marigold garland, warm diyas"
+        },
+        {
+          "name": "Navratri & Durga Puja",
+          "month": 10,
+          "day": 11,
+          "end_day": 20,
+          "cultural_mood": "Vibrant coastal glam and festive elegance",
+          "festive_props": "Mirror-work drapes, red-gold silk, warm lanterns"
+        },
+        {
+          "name": "Diwali",
+          "month": 11,
+          "day": 8,
+          "end_day": 8,
+          "cultural_mood": "Skyline sparkle and opulent festive celebration",
+          "festive_props": "Artisan diyas, gold bokeh, marigold strings, glass lanterns"
+        }
+      ]
+    },
+    "Pune & PCMC, Maharashtra": {
+      "city_key": "pune",
+      "state": "Maharashtra",
+      "languages": ["en", "mr"],
+      "vibe": "cultural_heritage_boutique",
+      "tone_description": "Refined Maharashtrian heritage, warm boutique elegance, authentic craftsmanship",
+      "regional_festivals": [
+        {
+          "name": "Gudi Padwa",
+          "month": 3,
+          "day": 19,
+          "end_day": 19,
+          "cultural_mood": "Auspicious Puneri heritage and bright traditional warmth",
+          "festive_props": "Paithani silk fold, brass kalash, fresh mango leaves, marigold"
+        },
+        {
+          "name": "Ganesh Utsav",
+          "month": 9,
+          "day": 14,
+          "end_day": 24,
+          "cultural_mood": "Iconic Pune cultural devotion, dignified festive splendor",
+          "festive_props": "Traditional brass samai lamp, hibiscus, sandalwood tray"
+        },
+        {
+          "name": "Diwali",
+          "month": 11,
+          "day": 8,
+          "end_day": 8,
+          "cultural_mood": "Classic Puneri Akash Kandil warmth and artisan charm",
+          "festive_props": "Paper akash kandil lantern, clay diyas, rangoli border"
+        }
+      ]
+    },
+    "Hyderabad & Secunderabad, Telangana": {
+      "city_key": "hyderabad",
+      "state": "Telangana",
+      "languages": ["en", "te", "ur"],
+      "vibe": "nawabi_regal_tech_modern",
+      "tone_description": "Regal Deccani richness blended seamlessly with sleek modern sophistication",
+      "regional_festivals": [
+        {
+          "name": "Sankranti",
+          "month": 1,
+          "day": 13,
+          "end_day": 16,
+          "cultural_mood": "Telugu harvest grandeur and joyful vibrant colors",
+          "festive_props": "Muggu rangoli accents, colorful kites, brass urlis"
+        },
+        {
+          "name": "Ramzan / Eid",
+          "month": 3,
+          "day": 20,
+          "end_day": 21,
+          "cultural_mood": "Royal Charminar twilight glow, pearl and gold finesse",
+          "festive_props": "Ornate brass lanterns, pearl strands, emerald velvet, crescent glow"
+        },
+        {
+          "name": "Bonalu",
+          "month": 7,
+          "day": 19,
+          "end_day": 19,
+          "cultural_mood": "Vibrant Telangana heritage and celebratory warmth",
+          "festive_props": "Turmeric-vermilion floral motifs, neem leaves, brass lamps"
+        },
+        {
+          "name": "Bathukamma / Dasara",
+          "month": 10,
+          "day": 12,
+          "end_day": 20,
+          "cultural_mood": "Floral symmetry, regal Telugu festive elegance",
+          "festive_props": "Concentric marigold & chrysanthemum florals, silk borders"
+        }
+      ]
+    },
+    "Bengaluru Urban, Karnataka": {
+      "city_key": "bengaluru",
+      "state": "Karnataka",
+      "languages": ["en", "kn"],
+      "vibe": "minimalist_silk_cosmopolitan",
+      "tone_description": "Clean editorial minimalism infused with South Indian silk elegance and garden-city calm",
+      "regional_festivals": [
+        {
+          "name": "Ugadi",
+          "month": 3,
+          "day": 19,
+          "end_day": 19,
+          "cultural_mood": "Fresh Kannada new year serenity, gold and mango-leaf poise",
+          "festive_props": "Mango leaves, jasmine strands, brass bowl, clean sandstone"
+        },
+        {
+          "name": "Mysuru Dasara",
+          "month": 10,
+          "day": 11,
+          "end_day": 20,
+          "cultural_mood": "Royal Karnataka illumination and silk heritage",
+          "festive_props": "Warm golden lights, Mysore silk drape, lotus & marigold"
+        },
+        {
+          "name": "Diwali",
+          "month": 11,
+          "day": 8,
+          "end_day": 8,
+          "cultural_mood": "Contemporary luminous minimalism and artisanal warmth",
+          "festive_props": "Sleek brass diyas, jasmine petals, soft warm ambient glow"
+        }
+      ]
+    }
+  }
+}

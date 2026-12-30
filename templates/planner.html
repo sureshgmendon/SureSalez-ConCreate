@@ -1,0 +1,402 @@
+{% extends "base.html" %}
+{% block title %}Calendar & 5-Step Wizard — {{ client.business_name or client.client_id }}{% endblock %}
+
+{% block content %}
+<div class="flex flex-col gap-4 mb-6">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <div class="flex items-center gap-3">
+        <a href="/" class="text-xs text-slate-400 hover:text-amber-300 transition">&larr; Dashboard</a>
+        <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+          {{ client.status }}
+        </span>
+      </div>
+      <h2 class="text-2xl font-bold text-white mt-1.5">
+        Content Calendar &amp; 5-Step Pre-Production Wizard &middot; {{ client.business_name or client.client_id }}
+      </h2>
+    </div>
+    <button onclick="approvePlanning()" class="px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition">
+      [ Approve Planning &amp; Advance to Photography ]
+    </button>
+  </div>
+
+  <!-- Header Controls -->
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-end gap-3">
+    <div class="min-w-[240px] flex-1">
+      <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Target City Market</label>
+      <select id="ctrl-city" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white">
+        {% for city in cities %}
+          <option value="{{ city }}">{{ city }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Plan Duration</label>
+      <select id="ctrl-duration" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white">
+        <option value="30_days">30-Day Calendar</option>
+        <option value="12_months">12-Month Calendar</option>
+      </select>
+    </div>
+    <div>
+      <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Start Date</label>
+      <input type="date" id="ctrl-start-date" value="{{ today_iso }}" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+    </div>
+    <div>
+      <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Execution Mode</label>
+      <select id="ctrl-mode" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white">
+        <option value="hands_free">Hands-Free Auto</option>
+        <option value="designer_wizard">Designer Wizard</option>
+      </select>
+    </div>
+    <button onclick="generateCalendar()" class="px-4 py-2 rounded-lg text-sm font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+      [ Auto-Rig Calendar ]
+    </button>
+  </div>
+</div>
+
+<div id="planner-toast" class="hidden mb-5 rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Left Column: Auto-Rigged Content Calendar -->
+  <aside class="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-xl p-4 max-h-[820px] flex flex-col">
+    <div class="flex items-center justify-between mb-3">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">Auto-Rigged Content Calendar</h3>
+      <span id="cal-count" class="text-xs text-slate-400 font-mono">0 slots</span>
+    </div>
+    <div id="calendar-list" class="space-y-2 overflow-y-auto pr-1 flex-1"></div>
+  </aside>
+
+  <!-- Right Column: 5-Step Wizard + Editable Master Prompt -->
+  <section class="lg:col-span-8 space-y-5">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-5">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-semibold text-white">5-Step Pre-Production Wizard</h3>
+        <span id="active-slot-label" class="text-xs font-mono text-amber-300">Select or generate a slot</span>
+      </div>
+
+      <!-- Step 1 -->
+      <div>
+        <h4 class="text-xs uppercase tracking-wider text-amber-400 font-semibold mb-2">Step 1 · Product &amp; Shot Selection (Strict 1–3 Shots)</h4>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
+          <input id="w-product-name" placeholder="Product Name" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+          <input id="w-product-type" placeholder="Product Type" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+          <input id="w-product-material" placeholder="Material" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div id="shot-checkboxes" class="flex flex-wrap gap-2"></div>
+        <p id="shot-rule-hint" class="text-[11px] text-slate-400 mt-1">Default 1 hero shot. Hard min: 1, hard max: 3.</p>
+      </div>
+
+      <!-- Step 2 -->
+      <div>
+        <h4 class="text-xs uppercase tracking-wider text-amber-400 font-semibold mb-2">Step 2 · Target Gender</h4>
+        <div class="flex flex-wrap gap-3 text-sm" id="gender-group">
+          {% for g in ["Female", "Male", "Unisex / All", "Kids"] %}
+          <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+            <input type="checkbox" class="accent-amber-500 chk-gender" value="{{ g }}" />
+            <span>{{ g }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- Step 3 -->
+      <div>
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <h4 class="text-xs uppercase tracking-wider text-amber-400 font-semibold">Step 3 · Target Age Brackets (Non-Overlapping)</h4>
+          <span id="senior-mode-badge" class="hidden px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+            Large Clean Typography Mode Active (Seniors 55+)
+          </span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs" id="age-group">
+          {% for age in ["Kids (0-12)", "Teens (13-17)", "Young Adults (18-23)", "Adults (24-34)", "Mature Adults (35-54)", "Seniors (55+)"] %}
+          <label class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+            <input type="checkbox" class="accent-amber-500 chk-age" value="{{ age }}" onchange="updateSeniorBadge()" />
+            <span>{{ age }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- Step 4 -->
+      <div>
+        <h4 class="text-xs uppercase tracking-wider text-amber-400 font-semibold mb-2">Step 4 · Post Category (8 Proven Indian Retail Types)</h4>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+          {% for val, label in [
+            ("product_spotlight", "Product Spotlight"),
+            ("new_arrival", "New Arrival"),
+            ("sale_offer_combo", "Sale / Offer / Combo"),
+            ("festival_greeting", "Festival Greeting"),
+            ("event_milestone", "Event & Milestone"),
+            ("customer_love", "Customer Love"),
+            ("quick_tip", "Quick Tip"),
+            ("store_visit_booking", "Store Visit / Booking")
+          ] %}
+          <label class="inline-flex items-center gap-2 px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+            <input type="radio" name="post_type" value="{{ val }}" onchange="renderSubWizard()" class="accent-amber-500" />
+            <span>{{ label }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- Step 5: Dynamic Mini Sub-Wizard -->
+      <div>
+        <h4 class="text-xs uppercase tracking-wider text-amber-400 font-semibold mb-2">Step 5 · Mini Sub-Wizard Parameters</h4>
+        <div id="sub-wizard-fields" class="grid grid-cols-1 md:grid-cols-3 gap-3"></div>
+      </div>
+    </div>
+
+    <!-- Visible Editable Master Prompt Synthesis -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-semibold text-white">Editable Master Prompt Synthesis</h3>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="autofillActiveSlot()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700">
+            [ Hands-Free Auto-Fill ]
+          </button>
+          <button type="button" onclick="resynthesizePrompt()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500 text-white hover:bg-indigo-400">
+            [ Re-Synthesize from Wizard ]
+          </button>
+        </div>
+      </div>
+
+      <textarea id="w-master-prompt" rows="5" class="w-full rounded-lg bg-slate-950 border border-slate-700 p-3 text-xs text-slate-100 leading-relaxed font-mono" placeholder="Synthesized Master Prompt will appear here..."></textarea>
+
+      <div>
+        <label class="block text-[11px] uppercase tracking-wider text-rose-300 mb-1">Locked Indian Cultural Guardrail · Negative Prompt (Read-Only)</label>
+        <textarea readonly rows="2" class="w-full rounded-lg bg-slate-950/70 border border-rose-500/30 p-2.5 text-[11px] text-rose-200/80 font-mono">{{ negative_prompt }}</textarea>
+      </div>
+
+      <div class="flex justify-end">
+        <button type="button" onclick="saveSlotPlan()" class="px-5 py-2 rounded-lg text-sm font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+          [ Save Slot Plan ]
+        </button>
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CLIENT_ID = {{ client.client_id | tojson }};
+const AVAILABLE_SHOTS = {{ shots_json | safe }};
+const SUB_WIZARD_KEYS = {{ sub_wizard_keys_json | safe }};
+let SLOTS = {{ slots_json | safe }};
+let PLANS = {{ plans_json | safe }};
+let activeSlotId = null;
+
+function toast(msg, ok = true) {
+  const el = document.getElementById("planner-toast");
+  el.textContent = msg;
+  el.className = "mb-5 rounded-lg px-4 py-3 text-sm font-medium border " + (
+    ok ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+       : "bg-rose-500/15 text-rose-200 border-rose-500/30"
+  );
+}
+
+function renderShotCheckboxes(selected = []) {
+  const box = document.getElementById("shot-checkboxes");
+  const list = AVAILABLE_SHOTS.length ? AVAILABLE_SHOTS : ["placeholder_shot_01.jpg"];
+  box.innerHTML = list.map((shot) => {
+    const checked = selected.includes(shot) ? "checked" : "";
+    return `<label class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs cursor-pointer">
+      <input type="checkbox" class="accent-amber-500 chk-shot" value="${shot}" ${checked} onchange="enforceMaxShots(this)" />
+      <span class="font-mono">${shot}</span>
+    </label>`;
+  }).join("");
+}
+
+function enforceMaxShots(el) {
+  const checked = Array.from(document.querySelectorAll(".chk-shot:checked"));
+  if (checked.length > 3) {
+    el.checked = false;
+    toast("Strict 1-to-3 Product-Per-Poster Rule: maximum 3 shots allowed.", false);
+  }
+}
+
+function updateSeniorBadge() {
+  const ages = Array.from(document.querySelectorAll(".chk-age:checked")).map((c) => c.value);
+  const badge = document.getElementById("senior-mode-badge");
+  badge.classList.toggle("hidden", !ages.includes("Seniors (55+)"));
+}
+
+function renderSubWizard(existingParams = {}) {
+  const radio = document.querySelector('input[name="post_type"]:checked');
+  const postType = radio ? radio.value : "product_spotlight";
+  const keys = SUB_WIZARD_KEYS[postType] || [];
+  const container = document.getElementById("sub-wizard-fields");
+  container.innerHTML = keys.map((k) => {
+    const val = (existingParams[k] || "").replace(/"/g, "&quot;");
+    const label = k.replace(/_/g, " ");
+    return `<div>
+      <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">${label}</label>
+      <input data-subkey="${k}" value="${val}" class="sub-param w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white" />
+    </div>`;
+  }).join("");
+}
+
+function renderCalendarList() {
+  const list = document.getElementById("calendar-list");
+  document.getElementById("cal-count").textContent = `${SLOTS.length} slots`;
+  if (!SLOTS.length) {
+    list.innerHTML = `<p class="text-xs text-slate-500 py-8 text-center">No calendar generated yet. Click <strong>Auto-Rig Calendar</strong> above.</p>`;
+    return;
+  }
+  list.innerHTML = SLOTS.map((s) => {
+    const active = s.slot_id === activeSlotId;
+    const cls = active ? "bg-slate-800 border-amber-400" : "bg-slate-950 border-slate-800 hover:border-amber-400/60";
+    const festBadge = s.is_festival
+      ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold">🎉 ${s.festival_name}</span>`
+      : `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">${s.post_type.replace(/_/g, " ")}</span>`;
+    return `<button type="button" onclick="selectSlot('${s.slot_id}')" class="w-full text-left p-2.5 rounded-lg border transition ${cls}">
+      <div class="flex items-center justify-between gap-2 mb-1">
+        <span class="text-xs font-mono text-white font-semibold">${s.scheduled_date}</span>
+        <span class="text-[10px] text-slate-400">${s.status}</span>
+      </div>
+      <div class="flex flex-wrap gap-1">${festBadge}</div>
+    </button>`;
+  }).join("");
+}
+
+function selectSlot(slotId) {
+  activeSlotId = slotId;
+  renderCalendarList();
+  const slot = SLOTS.find((s) => s.slot_id === slotId);
+  if (!slot) return;
+  document.getElementById("active-slot-label").textContent = `${slot.scheduled_date} · ${slot.target_city}`;
+  const spec = PLANS[slotId];
+  if (!spec) return;
+  const plan = spec.plan;
+  document.getElementById("w-product-name").value = plan.product_name || "";
+  document.getElementById("w-product-type").value = plan.product_type || "";
+  document.getElementById("w-product-material").value = plan.product_material || "";
+  renderShotCheckboxes(plan.selected_shots || []);
+
+  document.querySelectorAll(".chk-gender").forEach((c) => {
+    c.checked = (plan.target_genders || []).includes(c.value);
+  });
+  document.querySelectorAll(".chk-age").forEach((c) => {
+    c.checked = (plan.target_age_brackets || []).includes(c.value);
+  });
+  updateSeniorBadge();
+
+  const radio = document.querySelector(`input[name="post_type"][value="${plan.post_type}"]`);
+  if (radio) radio.checked = true;
+  renderSubWizard(plan.sub_wizard_params || {});
+  document.getElementById("w-master-prompt").value = spec.master_prompt || plan.master_prompt || "";
+}
+
+function collectPlanPayload() {
+  const slot = SLOTS.find((s) => s.slot_id === activeSlotId);
+  const shots = Array.from(document.querySelectorAll(".chk-shot:checked")).map((c) => c.value);
+  const genders = Array.from(document.querySelectorAll(".chk-gender:checked")).map((c) => c.value);
+  const ages = Array.from(document.querySelectorAll(".chk-age:checked")).map((c) => c.value);
+  const radio = document.querySelector('input[name="post_type"]:checked');
+  const postType = radio ? radio.value : "product_spotlight";
+  const subParams = {};
+  document.querySelectorAll(".sub-param").forEach((inp) => {
+    subParams[inp.dataset.subkey] = inp.value;
+  });
+  return {
+    product_name: document.getElementById("w-product-name").value.trim(),
+    product_type: document.getElementById("w-product-type").value.trim(),
+    product_material: document.getElementById("w-product-material").value.trim(),
+    selected_shots: shots,
+    target_genders: genders,
+    target_age_brackets: ages,
+    senior_readability_mode: ages.includes("Seniors (55+)"),
+    post_type: postType,
+    sub_wizard_params: subParams,
+    automation_mode: document.getElementById("ctrl-mode").value,
+    target_city: slot ? slot.target_city : document.getElementById("ctrl-city").value,
+    scheduled_date: slot ? slot.scheduled_date : document.getElementById("ctrl-start-date").value,
+    is_festival_slot: slot ? Boolean(slot.is_festival) : false,
+    master_prompt: document.getElementById("w-master-prompt").value,
+    negative_prompt: "",
+    aspect_ratios: ["4:5", "9:16", "1:1"],
+  };
+}
+
+async function generateCalendar() {
+  const payload = {
+    target_city: document.getElementById("ctrl-city").value,
+    start_date: document.getElementById("ctrl-start-date").value,
+    plan_duration: document.getElementById("ctrl-duration").value,
+    posts_per_month: 8,
+  };
+  const res = await fetch(`/api/planner/${encodeURIComponent(CLIENT_ID)}/calendar/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    toast(`Calendar generation failed: ${JSON.stringify(data.detail)}`, false);
+    return;
+  }
+  SLOTS = data.slots;
+  PLANS = data.plans;
+  renderCalendarList();
+  if (SLOTS.length) selectSlot(SLOTS[0].slot_id);
+  toast(`Generated ${data.slot_count} slots (${data.festival_count} festival dates reserved) for ${data.target_city}.`, true);
+}
+
+async function autofillActiveSlot() {
+  if (!activeSlotId) return toast("Select a calendar slot first.", false);
+  const res = await fetch(`/api/planner/${encodeURIComponent(CLIENT_ID)}/autofill`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slot_id: activeSlotId }),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Auto-fill failed: ${JSON.stringify(data.detail)}`, false);
+  PLANS[activeSlotId] = data.spec;
+  selectSlot(activeSlotId);
+  toast("Hands-Free Auto-Fill applied.", true);
+}
+
+async function resynthesizePrompt() {
+  const payload = collectPlanPayload();
+  const res = await fetch(`/api/planner/${encodeURIComponent(CLIENT_ID)}/synthesize-prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Synthesis failed: ${JSON.stringify(data.detail)}`, false);
+  document.getElementById("w-master-prompt").value = data.master_prompt;
+  toast("Master Prompt re-synthesized from wizard.", true);
+}
+
+async function saveSlotPlan() {
+  if (!activeSlotId) return toast("Select a calendar slot first.", false);
+  const payload = collectPlanPayload();
+  const res = await fetch(`/api/planner/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/save`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Save failed: ${JSON.stringify(data.detail)}`, false);
+  PLANS[activeSlotId] = data.spec;
+  toast("Slot plan saved.", true);
+}
+
+async function approvePlanning() {
+  const res = await fetch(`/api/planner/${encodeURIComponent(CLIENT_ID)}/approve`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Approval failed: ${JSON.stringify(data.detail)}`, false);
+  toast(`Exported stage2_planning_spec.json and moved to ${data.status}.`, true);
+  setTimeout(() => { window.location.href = "/"; }, 800);
+}
+
+renderCalendarList();
+if (SLOTS.length) {
+  selectSlot(SLOTS[0].slot_id);
+} else {
+  renderShotCheckboxes(AVAILABLE_SHOTS.slice(0, 1));
+  renderSubWizard();
+}
+</script>
+{% endblock %}
