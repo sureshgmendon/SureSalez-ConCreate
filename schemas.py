@@ -570,3 +570,155 @@ class CandidateGenerateRequest(BaseModel):
     color_mood: str
     background_prompt: str
     count: int = Field(default=3, ge=2, le=3)
+
+
+# ---------------------------------------------------------------------------
+# Sprint 6: Stage 4 Graphic Design Studio (10 Layouts, 5 Moods, 80 Palettes)
+# ---------------------------------------------------------------------------
+
+SCRIPT_FONTS = {
+    "Great Vibes",
+    "Dancing Script",
+    "Satisfy",
+    "Pacifico",
+    "Allura",
+    "Alex Brush",
+}
+
+AspectRatioId = Literal["4:5", "9:16", "1:1"]
+
+
+class ColorLayerControl(BaseModel):
+    """Single micro-color layer with optional gradient, direction, and opacity."""
+
+    model_config = STRICT_CONFIG
+
+    hex_color: str
+    gradient_hex: Optional[str] = None
+    gradient_direction: int = Field(default=180, ge=0, le=360)
+    opacity: int = Field(default=100, ge=0, le=100)
+
+    @field_validator("hex_color")
+    @classmethod
+    def _validate_primary_hex(cls, v: str) -> str:
+        if not HEX_COLOR_REGEX.fullmatch(v):
+            raise ValueError(f"Invalid hex color {v!r}; expected #RRGGBB")
+        return v.upper()
+
+    @field_validator("gradient_hex")
+    @classmethod
+    def _validate_grad_hex(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        if not HEX_COLOR_REGEX.fullmatch(v):
+            raise ValueError(f"Invalid gradient_hex {v!r}; expected #RRGGBB")
+        return v.upper()
+
+
+class SevenLayerPalette(BaseModel):
+    """80-Palette Color Engine contract controlling all 7 micro-color layers."""
+
+    model_config = STRICT_CONFIG
+
+    palette_key: str
+    post_type: PostCategory
+    mood_id: str
+    mood_name: str
+    brand_anchor_locked: bool = True
+    festival_shift_applied: bool = False
+
+    main_backdrop: ColorLayerControl
+    card_surface: ColorLayerControl
+    brand_anchor: ColorLayerControl
+    offer_highlight: ColorLayerControl
+    headline_ink: ColorLayerControl
+    body_ink: ColorLayerControl
+    border_glow_tint: ColorLayerControl
+
+
+class FontPairSpec(BaseModel):
+    """5-Mood Font System enforcing max 2 fonts & script restrictions."""
+
+    model_config = STRICT_CONFIG
+
+    headline_mood: str
+    headline_font: str
+    body_font: str
+    accent_script_tag: Optional[str] = None
+    senior_readability_active: bool = False
+
+    @field_validator("body_font")
+    @classmethod
+    def _body_never_script(cls, v: str) -> str:
+        if v in SCRIPT_FONTS:
+            raise ValueError(
+                f"Font Safety Rule 1: body_font {v!r} cannot be a calligraphic script font"
+            )
+        return v
+
+    @field_validator("accent_script_tag")
+    @classmethod
+    def _accent_short_only(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        if "\n" in v or len(v.split()) > 3:
+            raise ValueError(
+                "Calligraphic script accent tags are restricted to 1-3 words on a single line"
+            )
+        return v.strip()
+
+
+class LayerToggles(BaseModel):
+    """Granular On/Off toggles for poster overlay layers."""
+
+    model_config = STRICT_CONFIG
+
+    show_headline: bool = True
+    show_offer_badge: bool = True
+    show_logo: bool = True
+    show_whatsapp_footer: bool = True
+
+
+class LogoBoxSpec(BaseModel):
+    """Locked fixed logo sizing (110x110 px on 4:5; ~10% canvas width on 9:16 & 1:1)."""
+
+    model_config = STRICT_CONFIG
+
+    locked_size_px: int = Field(default=110, ge=40, le=260)
+    designer_size_override: bool = False
+    custom_size_px: Optional[int] = Field(default=None, ge=40, le=260)
+
+    def effective_size_for_4x5(self) -> int:
+        if self.designer_size_override and self.custom_size_px is not None:
+            return self.custom_size_px
+        return 110
+
+
+class DesignStudioSpec(BaseModel):
+    """Complete Stage 4 Graphic Design specification for a poster slot."""
+
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    layout_id: str
+    aspect_ratios: list[AspectRatioId] = Field(
+        default_factory=lambda: ["4:5", "9:16", "1:1"]
+    )
+    layer_toggles: LayerToggles = Field(default_factory=LayerToggles)
+    logo_spec: LogoBoxSpec = Field(default_factory=LogoBoxSpec)
+    font_pair: FontPairSpec
+    palette: SevenLayerPalette
+    headline_text: str
+    subtext: str
+    offer_badge_text: str
+    whatsapp_footer_text: str
+    automation_mode: Literal["hands_free", "designer_mode"] = "hands_free"
+
+    @model_validator(mode="after")
+    def _validate_script_headline_length(self) -> DesignStudioSpec:
+        if self.font_pair.headline_font in SCRIPT_FONTS:
+            if "\n" in self.headline_text or len(self.headline_text.split()) > 4:
+                raise ValueError(
+                    "Calligraphic script headline_font cannot be used for multi-line or long (>4 words) headlines"
+                )
+        return self

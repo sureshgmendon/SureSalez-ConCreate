@@ -178,6 +178,26 @@ class StateStore:
                         updated_at TEXT NOT NULL,
                         FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
                     );
+
+                    CREATE TABLE IF NOT EXISTS design_specs (
+                        slot_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        spec_json TEXT NOT NULL,
+                        renders_json TEXT NOT NULL DEFAULT '{}',
+                        updated_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS client_palette_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        client_id TEXT NOT NULL,
+                        slot_id TEXT NOT NULL,
+                        palette_key TEXT NOT NULL,
+                        mood_id TEXT NOT NULL,
+                        post_type TEXT NOT NULL,
+                        used_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
                     """
                 )
                 conn.commit()
@@ -375,6 +395,7 @@ class StateStore:
             "READY_FOR_PHOTOGRAPHY",
             "READY_FOR_CAMERA_STUDIO",
             "READY_FOR_DESIGN_STUDIO",
+            "READY_FOR_BADGE_STUDIO",
         ):
             new_status = "VERIFIED" if (schema_valid and photo_count > 0) else "ACTIVE_PARTIAL"
         else:
@@ -518,6 +539,7 @@ class StateStore:
             "READY_FOR_PHOTOGRAPHY",
             "READY_FOR_CAMERA_STUDIO",
             "READY_FOR_DESIGN_STUDIO",
+            "READY_FOR_BADGE_STUDIO",
         }
         if status not in allowed:
             raise ValueError(f"Unsupported status {status!r}; expected one of {allowed}")
@@ -1041,6 +1063,128 @@ class StateStore:
                     (client_id,),
                 ).fetchall()
                 return [self._decode_camera_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Sprint 6: Design Specs & 1-Year / 144-Post Palette Anti-Repeat Memory
+    # ------------------------------------------------------------------
+
+    def get_recent_palette_keys(
+        self, client_id: str, limit: int = 144
+    ) -> list[str]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT palette_key FROM client_palette_history
+                    WHERE client_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (client_id, int(limit)),
+                ).fetchall()
+                return [r["palette_key"] for r in rows]
+            finally:
+                conn.close()
+
+    def record_palette_usage(
+        self,
+        *,
+        client_id: str,
+        slot_id: str | int,
+        palette_key: str,
+        mood_id: str,
+        post_type: str,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO client_palette_history (
+                        client_id, slot_id, palette_key, mood_id, post_type, used_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (client_id, str(slot_id), palette_key, mood_id, post_type, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def upsert_design_spec(
+        self,
+        *,
+        client_id: str,
+        slot_id: str | int,
+        spec: dict[str, Any],
+        renders: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        slot_key = str(slot_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT renders_json FROM design_specs WHERE slot_id = ?",
+                    (slot_key,),
+                ).fetchone()
+                final_renders = (
+                    renders
+                    if renders is not None
+                    else (json.loads(existing["renders_json"]) if existing else {})
+                )
+                conn.execute(
+                    """
+                    INSERT INTO design_specs (slot_id, client_id, spec_json, renders_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(slot_id) DO UPDATE SET
+                        spec_json = excluded.spec_json,
+                        renders_json = excluded.renders_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (slot_key, client_id, json.dumps(spec), json.dumps(final_renders), now),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM design_specs WHERE slot_id = ?", (slot_key,)
+                ).fetchone()
+                return self._decode_design_row(row)
+            finally:
+                conn.close()
+
+    def _decode_design_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["spec"] = json.loads(data.pop("spec_json"))
+        data["renders"] = json.loads(data.pop("renders_json"))
+        return data
+
+    def get_design_spec(
+        self, client_id: str, slot_id: str | int
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM design_specs WHERE client_id = ? AND slot_id = ?",
+                    (client_id, str(slot_id)),
+                ).fetchone()
+                return self._decode_design_row(row) if row else None
+            finally:
+                conn.close()
+
+    def list_design_specs(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM design_specs WHERE client_id = ? ORDER BY updated_at ASC",
+                    (client_id,),
+                ).fetchall()
+                return [self._decode_design_row(r) for r in rows]
             finally:
                 conn.close()
 

@@ -44,12 +44,23 @@ from camera_studio_engine import (
     generate_background_candidates,
     render_grounded_composite,
 )
+from design_catalog import (
+    FONT_MOODS,
+    PALETTE_MOODS,
+    UNIVERSAL_LAYOUTS,
+    get_design_catalog_payload,
+)
+from design_engine import (
+    autofill_design_spec,
+    generate_client_palette,
+)
 from photography_engine import (
     autofill_photography_spec,
     compile_photography_prompt,
     get_or_generate_scene_kit,
     validate_kit_never_mix,
 )
+from poster_renderer import render_multi_aspect_posters
 from prompt_synthesizer import (
     LOCKED_NEGATIVE_PROMPT,
     autofill_plan_from_client,
@@ -71,6 +82,7 @@ from schemas import (
     CatalogItem,
     ClientProfileMeta,
     CutoutRefineOptions,
+    DesignStudioSpec,
     ImagePrepOptions,
     NodeDiceRefreshRequest,
     PhotographyProductionSpec,
@@ -1568,6 +1580,249 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             "client_id": client_id,
             "spec_path": str(spec_path),
             "client": updated,
+        }
+
+    # ------------------------------------------------------------------
+    # Sprint 6: Stage 4 Design Studio (10 Layouts, 5 Font Moods, 80 Palettes)
+    # ------------------------------------------------------------------
+
+    def _init_or_get_design_spec(client_id: str, slot_id: str) -> dict[str, Any]:
+        existing = state_store.get_design_spec(client_id, slot_id)
+        if existing is not None:
+            return existing
+        meta = _load_client_meta_dict(client_id)
+        client = state_store.get_client(client_id)
+        planning = state_store.get_planning_spec(client_id, slot_id)
+        cam = state_store.get_camera_studio_spec(client_id, slot_id)
+        slot = state_store.get_calendar_slot(client_id, slot_id)
+
+        primary_hex = (client or {}).get("primary_hex") or "#1E3A8A"
+        post_type = (
+            planning["plan"].get("post_type")
+            if planning
+            else ((slot or {}).get("post_type") or "product_spotlight")
+        )
+        product_type = (
+            planning["plan"].get("product_type", "Product")
+            if planning
+            else (meta.get("product_types") or ["Product"])[0]
+        )
+        ages = planning["plan"].get("target_age_brackets", []) if planning else []
+        is_festival = bool((slot or {}).get("is_festival") or post_type == "festival_greeting")
+        headline = (
+            cam["spec"].get("headline_draft")
+            if cam
+            else f"{meta.get('offer_value', 'Special Offer')} · {meta.get('business_name', client_id)}"
+        )
+        subtext = (
+            cam["spec"].get("caption_draft", "")[:90]
+            if cam
+            else meta.get("offer_headline", "Limited Period Offer")
+        )
+        offer_badge = meta.get("offer_value", "SPECIAL OFFER")
+        wa_footer = f"WhatsApp {meta.get('whatsapp_number', '')} · {meta.get('business_name', client_id)}"
+
+        spec = autofill_design_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            primary_hex=primary_hex,
+            post_type=post_type,  # type: ignore[arg-type]
+            product_type=product_type,
+            target_age_brackets=ages,
+            is_festival_slot=is_festival,
+            headline_text=headline,
+            subtext=subtext,
+            offer_badge_text=offer_badge,
+            whatsapp_footer_text=wa_footer,
+            state_store=state_store,
+        )
+        return state_store.get_design_spec(client_id, slot_id) or {"spec": spec.model_dump(), "renders": {}}
+
+    @app.get("/api/design/catalog")
+    async def design_catalog_api() -> dict[str, Any]:
+        return get_design_catalog_payload()
+
+    @app.get("/design-studio/{client_id}", response_class=HTMLResponse)
+    async def design_studio_page(request: Request, client_id: str) -> HTMLResponse:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        slots = state_store.list_content_calendar(client_id)
+        catalog = get_design_catalog_payload()
+        specs_map = {s["slot_id"]: _init_or_get_design_spec(client_id, s["slot_id"]) for s in slots}
+        return templates.TemplateResponse(
+            request=request,
+            name="design_studio.html",
+            context={
+                "client": client,
+                "slots_json": json.dumps(slots),
+                "layouts_json": json.dumps(catalog["layouts"]),
+                "font_moods_json": json.dumps(catalog["font_moods"]),
+                "palette_moods_json": json.dumps(catalog["palette_moods"]),
+                "specs_json": json.dumps(specs_map),
+            },
+        )
+
+    @app.get("/api/design/{client_id}/slots/{slot_id}")
+    async def design_get_slot(client_id: str, slot_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        rec = _init_or_get_design_spec(client_id, slot_id)
+        return {"client_id": client_id, "slot_id": slot_id, "spec": rec["spec"], "renders": rec["renders"]}
+
+    @app.post("/api/design/{client_id}/slots/{slot_id}/autofill")
+    async def design_autofill_slot(client_id: str, slot_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        meta = _load_client_meta_dict(client_id)
+        planning = state_store.get_planning_spec(client_id, slot_id)
+        cam = state_store.get_camera_studio_spec(client_id, slot_id)
+        slot = state_store.get_calendar_slot(client_id, slot_id)
+
+        primary_hex = client.get("primary_hex") or "#1E3A8A"
+        post_type = (
+            planning["plan"].get("post_type")
+            if planning
+            else ((slot or {}).get("post_type") or "product_spotlight")
+        )
+        product_type = (
+            planning["plan"].get("product_type", "Product")
+            if planning
+            else (meta.get("product_types") or ["Product"])[0]
+        )
+        ages = planning["plan"].get("target_age_brackets", []) if planning else []
+        is_festival = bool((slot or {}).get("is_festival") or post_type == "festival_greeting")
+        headline = (
+            cam["spec"].get("headline_draft")
+            if cam
+            else f"{meta.get('offer_value', 'Special Offer')} · {meta.get('business_name', client_id)}"
+        )
+        subtext = (
+            cam["spec"].get("caption_draft", "")[:90]
+            if cam
+            else meta.get("offer_headline", "Limited Period Offer")
+        )
+        offer_badge = meta.get("offer_value", "SPECIAL OFFER")
+        wa_footer = f"WhatsApp {meta.get('whatsapp_number', '')} · {meta.get('business_name', client_id)}"
+
+        spec = autofill_design_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            primary_hex=primary_hex,
+            post_type=post_type,  # type: ignore[arg-type]
+            product_type=product_type,
+            target_age_brackets=ages,
+            is_festival_slot=is_festival,
+            headline_text=headline,
+            subtext=subtext,
+            offer_badge_text=offer_badge,
+            whatsapp_footer_text=wa_footer,
+            state_store=state_store,
+        )
+        return {"client_id": client_id, "slot_id": slot_id, "spec": spec.model_dump()}
+
+    @app.post("/api/design/{client_id}/slots/{slot_id}/render")
+    async def design_render_slot(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            spec = DesignStudioSpec.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        # Choose committed camera studio composite if available, else product photo/cutout
+        cam_rec = state_store.get_camera_studio_spec(client_id, slot_id)
+        source_img: Optional[Path] = None
+        if cam_rec and cam_rec.get("committed_path") and Path(cam_rec["committed_path"]).exists():
+            source_img = Path(cam_rec["committed_path"])
+        if source_img is None:
+            source_img = _find_product_cutout_or_shot(client_id, slot_id)
+        if source_img is None or not source_img.exists():
+            raise HTTPException(status_code=400, detail="No source image available to render poster")
+
+        posters_dir = studio_config.staging_dir / client["folder_name"] / "posters"
+        render_results = render_multi_aspect_posters(
+            spec=spec,
+            source_image_path=source_img,
+            posters_dir=posters_dir,
+            logo_dark_path=Path(client["logo_dark_path"]) if client.get("logo_dark_path") else None,
+            logo_light_path=Path(client["logo_light_path"]) if client.get("logo_light_path") else None,
+            logo_icon_path=Path(client["logo_icon_path"]) if client.get("logo_icon_path") else None,
+        )
+
+        urls: dict[str, str] = {}
+        stored_paths: dict[str, str] = {}
+        for aspect, info in render_results.items():
+            out_file = Path(info["output_path"])
+            urls[aspect] = f"/api/camera-studio/{client_id}/media/posters/{out_file.name}"
+            stored_paths[aspect] = str(out_file)
+
+        state_store.upsert_design_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            spec=spec.model_dump(),
+            renders=stored_paths,
+        )
+        state_store.record_palette_usage(
+            client_id=client_id,
+            slot_id=slot_id,
+            palette_key=spec.palette.palette_key,
+            mood_id=spec.palette.mood_id,
+            post_type=spec.palette.post_type,
+        )
+
+        return {
+            "client_id": client_id,
+            "slot_id": slot_id,
+            "layout_id": spec.layout_id,
+            "urls": urls,
+            "geometry": render_results,
+            "product_uncovered_verified": all(
+                r["product_uncovered_verified"] for r in render_results.values()
+            ),
+        }
+
+    @app.post("/api/design/{client_id}/approve")
+    async def design_approve(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        specs = state_store.list_design_specs(client_id)
+        if not specs:
+            raise HTTPException(
+                status_code=400,
+                detail="Render or save at least one design spec before approving",
+            )
+        staging_dir = studio_config.staging_dir / client["folder_name"]
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        spec_path = staging_dir / "stage4_design_spec.json"
+        spec_path.write_text(
+            json.dumps(
+                {
+                    "client_id": client_id,
+                    "folder_name": client["folder_name"],
+                    "exported_at": datetime.now().isoformat(),
+                    "design_spec_count": len(specs),
+                    "specs": specs,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        state_store.transition_client_status(client_id, "READY_FOR_BADGE_STUDIO")
+        return {
+            "status": "READY_FOR_BADGE_STUDIO",
+            "client_id": client_id,
+            "spec_path": str(spec_path),
+            "client": state_store.get_client(client_id),
         }
 
     return app

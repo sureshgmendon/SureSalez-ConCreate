@@ -1,0 +1,264 @@
+{% extends "base.html" %}
+{% block title %}Design Studio — {{ client.business_name or client.client_id }}{% endblock %}
+
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-4 mb-5">
+  <div>
+    <div class="flex items-center gap-3">
+      <a href="/" class="text-xs text-slate-400 hover:text-amber-300 transition">&larr; Dashboard</a>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+        {{ client.status }}
+      </span>
+    </div>
+    <h2 class="text-2xl font-bold text-white mt-1.5">
+      Stage 4 Design Studio &middot; {{ client.business_name or client.client_id }}
+    </h2>
+    <p class="text-xs text-slate-400 mt-0.5">10 Universal Layouts &middot; 5-Mood Font System &middot; 80-Palette Color Engine</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2.5">
+    <select id="slot-select" onchange="loadSlot(this.value)" class="rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-mono"></select>
+    <button onclick="autofillDesign()" class="px-4 py-2 rounded-lg text-sm font-semibold bg-indigo-500 text-white hover:bg-indigo-400 transition">
+      [ ✨ Auto-Design This Slot ]
+    </button>
+    <button onclick="approveDesign()" class="px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition">
+      [ Approve Design &amp; Continue to Badges ]
+    </button>
+  </div>
+</div>
+
+<!-- Verification Badges -->
+<div class="mb-5 flex flex-wrap gap-2 text-xs">
+  <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">&#10003; Logo Locked 110&times;110</span>
+  <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">&#10003; Product 100% Uncovered</span>
+  <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">&#10003; Contrast Guard Active</span>
+  <span id="senior-badge" class="hidden px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40">&#10003; Seniors 55+ Readability</span>
+</div>
+
+<div id="design-toast" class="hidden mb-4 rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Center: Layout Picker + Multi-Aspect Preview -->
+  <div class="lg:col-span-7 space-y-5">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">10 Universal Instagram Poster Layouts</h3>
+        <div class="flex gap-1.5 text-xs">
+          <button type="button" onclick="setAspect('4:5')" id="asp-4:5" class="px-2.5 py-1 rounded bg-amber-500 text-slate-950 font-semibold">4:5 Feed</button>
+          <button type="button" onclick="setAspect('9:16')" id="asp-9:16" class="px-2.5 py-1 rounded bg-slate-800 text-slate-300">9:16 Story</button>
+          <button type="button" onclick="setAspect('1:1')" id="asp-1:1" class="px-2.5 py-1 rounded bg-slate-800 text-slate-300">1:1 Square</button>
+        </div>
+      </div>
+      <div id="layout-grid" class="grid grid-cols-2 sm:grid-cols-5 gap-2"></div>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-center">
+      <div id="render-container" class="mx-auto max-w-[420px] rounded-xl overflow-hidden border border-slate-700 bg-slate-950 min-h-[320px] flex items-center justify-center">
+        <p class="text-xs text-slate-500 p-8">Click <strong>[ Render 4:5 + 9:16 + 1:1 Posters ]</strong> to preview generated posters.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right: Inspector (Toggles, 5-Mood Fonts, 80-Palette Color Engine, Logo Lock) -->
+  <aside class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-5">
+    <!-- On/Off Layer Toggles -->
+    <div class="space-y-2.5">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">On/Off Layer Toggles &amp; Copy</h3>
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <label class="flex items-center gap-2 p-2 rounded bg-slate-950 border border-slate-800 cursor-pointer"><input type="checkbox" id="tgl-headline" checked class="accent-amber-500" /><span>Headline</span></label>
+        <label class="flex items-center gap-2 p-2 rounded bg-slate-950 border border-slate-800 cursor-pointer"><input type="checkbox" id="tgl-badge" checked class="accent-amber-500" /><span>Offer Badge</span></label>
+        <label class="flex items-center gap-2 p-2 rounded bg-slate-950 border border-slate-800 cursor-pointer"><input type="checkbox" id="tgl-logo" checked class="accent-amber-500" /><span>Logo</span></label>
+        <label class="flex items-center gap-2 p-2 rounded bg-slate-950 border border-slate-800 cursor-pointer"><input type="checkbox" id="tgl-footer" checked class="accent-amber-500" /><span>WhatsApp Footer</span></label>
+      </div>
+      <input id="txt-headline" placeholder="Headline" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white" />
+      <input id="txt-subtext" placeholder="Subtext" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white" />
+      <div class="grid grid-cols-2 gap-2">
+        <input id="txt-badge" placeholder="Offer Badge" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white" />
+        <input id="txt-footer" placeholder="WhatsApp Footer" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white" />
+      </div>
+    </div>
+
+    <!-- 5-Mood Font System -->
+    <div class="pt-4 border-t border-slate-800 space-y-2">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">5-Mood Font System (Max 2 Fonts)</h3>
+      <select id="font-mood" onchange="populateFonts()" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"></select>
+      <div class="grid grid-cols-2 gap-2">
+        <select id="font-headline" class="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-white"></select>
+        <select id="font-body" class="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-white">
+          <option value="Inter">Inter (Body)</option>
+          <option value="Poppins">Poppins (Body)</option>
+          <option value="DM Sans">DM Sans (Body)</option>
+          <option value="Manrope">Manrope (Body)</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- 80-Palette Color Engine -->
+    <div class="pt-4 border-t border-slate-800 space-y-2">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">80-Palette Color Engine</h3>
+        <span id="festival-shift-badge" class="hidden text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">Festival Shift</span>
+      </div>
+      <div id="swatch-strip" class="flex gap-1.5"></div>
+      <p id="palette-meta" class="text-[11px] text-slate-400 font-mono"></p>
+    </div>
+
+    <!-- Logo Size Lock -->
+    <div class="pt-4 border-t border-slate-800 flex items-center justify-between text-xs">
+      <span class="text-slate-300">Logo Lock: <code class="text-amber-300">110&times;110 px</code> (4:5)</span>
+      <label class="inline-flex items-center gap-1.5 cursor-pointer">
+        <input type="checkbox" id="tgl-logo-override" class="accent-amber-500" />
+        <span class="text-slate-400">Unlock</span>
+      </label>
+    </div>
+
+    <button type="button" onclick="renderPosters()" class="w-full py-3 rounded-lg text-sm font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+      [ Render 4:5 + 9:16 + 1:1 Posters ]
+    </button>
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CLIENT_ID = {{ client.client_id | tojson }};
+const SLOTS = {{ slots_json | safe }};
+const LAYOUTS = {{ layouts_json | safe }};
+const FONT_MOODS = {{ font_moods_json | safe }};
+const SPECS = {{ specs_json | safe }};
+
+let activeSlotId = SLOTS.length ? SLOTS[0].slot_id : "slot_1";
+let activeLayoutId = LAYOUTS[0].id;
+let activeAspect = "4:5";
+let renderedUrls = {};
+
+function toast(msg, ok = true) {
+  const el = document.getElementById("design-toast");
+  el.textContent = msg;
+  el.className = "mb-4 rounded-lg px-4 py-3 text-sm font-medium border " + (
+    ok ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+       : "bg-rose-500/15 text-rose-200 border-rose-500/30"
+  );
+}
+
+function initUI() {
+  document.getElementById("slot-select").innerHTML = SLOTS.length
+    ? SLOTS.map((s) => `<option value="${s.slot_id}">${s.scheduled_date} (${s.post_type})</option>`).join("")
+    : `<option value="slot_1">slot_1</option>`;
+  document.getElementById("font-mood").innerHTML = Object.entries(FONT_MOODS).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join("");
+  populateFonts();
+  renderLayoutGrid();
+}
+
+function populateFonts() {
+  const mood = document.getElementById("font-mood").value;
+  const fonts = (FONT_MOODS[mood] || {}).fonts || ["Poppins"];
+  document.getElementById("font-headline").innerHTML = fonts.map((f) => `<option value="${f}">${f}</option>`).join("");
+}
+
+function renderLayoutGrid() {
+  document.getElementById("layout-grid").innerHTML = LAYOUTS.map((l) => {
+    const active = l.id === activeLayoutId;
+    return `<button type="button" onclick="activeLayoutId='${l.id}';renderLayoutGrid();" class="p-2 rounded-lg border text-left text-[10px] transition ${
+      active ? "border-amber-400 bg-amber-500/15 text-white" : "border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-600"
+    }"><div class="font-semibold truncate">${l.name}</div></button>`;
+  }).join("");
+}
+
+function setAspect(asp) {
+  activeAspect = asp;
+  for (const a of ["4:5", "9:16", "1:1"]) {
+    document.getElementById(`asp-${a}`).className = a === asp
+      ? "px-2.5 py-1 rounded bg-amber-500 text-slate-950 font-semibold"
+      : "px-2.5 py-1 rounded bg-slate-800 text-slate-300";
+  }
+  if (renderedUrls[asp]) {
+    document.getElementById("render-container").innerHTML = `<img src="${renderedUrls[asp]}?t=${Date.now()}" class="w-full h-auto" />`;
+  }
+}
+
+function renderSwatches(pal) {
+  const keys = ["main_backdrop", "card_surface", "brand_anchor", "offer_highlight", "headline_ink", "body_ink", "border_glow_tint"];
+  document.getElementById("swatch-strip").innerHTML = keys.map((k) => {
+    const hex = pal[k].hex_color;
+    return `<span class="w-7 h-7 rounded border border-slate-600" style="background:${hex}" title="${k}: ${hex}"></span>`;
+  }).join("");
+  document.getElementById("palette-meta").textContent = `${pal.palette_key} · Brand Anchor: ${pal.brand_anchor.hex_color}`;
+  document.getElementById("festival-shift-badge").classList.toggle("hidden", !pal.festival_shift_applied);
+}
+
+function loadSlot(slotId) {
+  activeSlotId = slotId;
+  const rec = SPECS[slotId];
+  if (!rec) return;
+  const spec = rec.spec;
+  activeLayoutId = spec.layout_id;
+  renderLayoutGrid();
+  document.getElementById("tgl-headline").checked = spec.layer_toggles.show_headline;
+  document.getElementById("tgl-badge").checked = spec.layer_toggles.show_offer_badge;
+  document.getElementById("tgl-logo").checked = spec.layer_toggles.show_logo;
+  document.getElementById("tgl-footer").checked = spec.layer_toggles.show_whatsapp_footer;
+  document.getElementById("txt-headline").value = spec.headline_text;
+  document.getElementById("txt-subtext").value = spec.subtext;
+  document.getElementById("txt-badge").value = spec.offer_badge_text;
+  document.getElementById("txt-footer").value = spec.whatsapp_footer_text;
+  document.getElementById("font-mood").value = spec.font_pair.headline_mood;
+  populateFonts();
+  document.getElementById("font-headline").value = spec.font_pair.headline_font;
+  document.getElementById("font-body").value = spec.font_pair.body_font;
+  document.getElementById("senior-badge").classList.toggle("hidden", !spec.font_pair.senior_readability_active);
+  renderSwatches(spec.palette);
+}
+
+async function autofillDesign() {
+  const res = await fetch(`/api/design/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/autofill`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Autofill failed: ${JSON.stringify(data.detail)}`, false);
+  SPECS[activeSlotId] = { spec: data.spec, renders: {} };
+  loadSlot(activeSlotId);
+  toast(`Auto-designed with ${data.spec.palette.mood_name} & ${data.spec.font_pair.headline_font}.`, true);
+}
+
+async function renderPosters() {
+  const rec = SPECS[activeSlotId];
+  const spec = JSON.parse(JSON.stringify(rec.spec));
+  spec.layout_id = activeLayoutId;
+  spec.aspect_ratios = ["4:5", "9:16", "1:1"];
+  spec.layer_toggles = {
+    show_headline: document.getElementById("tgl-headline").checked,
+    show_offer_badge: document.getElementById("tgl-badge").checked,
+    show_logo: document.getElementById("tgl-logo").checked,
+    show_whatsapp_footer: document.getElementById("tgl-footer").checked,
+  };
+  spec.logo_spec.designer_size_override = document.getElementById("tgl-logo-override").checked;
+  spec.headline_text = document.getElementById("txt-headline").value;
+  spec.subtext = document.getElementById("txt-subtext").value;
+  spec.offer_badge_text = document.getElementById("txt-badge").value;
+  spec.whatsapp_footer_text = document.getElementById("txt-footer").value;
+  spec.font_pair.headline_mood = document.getElementById("font-mood").value;
+  spec.font_pair.headline_font = document.getElementById("font-headline").value;
+  spec.font_pair.body_font = document.getElementById("font-body").value;
+
+  const res = await fetch(`/api/design/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/render`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(spec),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Render failed: ${JSON.stringify(data.detail)}`, false);
+  renderedUrls = data.urls;
+  setAspect(activeAspect);
+  toast(`Rendered 4:5, 9:16 & 1:1 (Product Uncovered: ${data.product_uncovered_verified}).`, true);
+}
+
+async function approveDesign() {
+  const res = await fetch(`/api/design/${encodeURIComponent(CLIENT_ID)}/approve`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Approval failed: ${JSON.stringify(data.detail)}`, false);
+  toast(`Exported stage4_design_spec.json and transitioned to ${data.status}.`, true);
+  setTimeout(() => { window.location.href = "/"; }, 800);
+}
+
+initUI();
+if (SLOTS.length) loadSlot(SLOTS[0].slot_id);
+</script>
+{% endblock %}
