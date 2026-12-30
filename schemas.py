@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 STRICT_CONFIG = ConfigDict(extra="forbid", strict=True)
 
@@ -186,3 +186,86 @@ class ClientProfileMeta(BaseModel):
         if not cleaned:
             raise ValueError("product_types must contain non-empty strings")
         return cleaned
+
+
+# ---------------------------------------------------------------------------
+# Sprint 2: Auto Photo Quality Check, 6-Item Prep & Cutout Edge Refinement
+# ---------------------------------------------------------------------------
+
+PREP_FIX_KEYS = (
+    "enhance_image",
+    "remove_blur",
+    "upscale",
+    "relight",
+    "add_glow",
+    "remove_background",
+)
+
+
+class PhotoQualityReport(BaseModel):
+    """OpenCV/NumPy automated quality assessment for a single client product photo."""
+
+    model_config = STRICT_CONFIG
+
+    filename: str
+    width: int = Field(ge=1)
+    height: int = Field(ge=1)
+    blur_score: float = Field(ge=0.0)
+    exposure_mean: float = Field(ge=0.0, le=255.0)
+    noise_score: float = Field(ge=0.0)
+    is_blurry: bool
+    is_dark: bool
+    is_noisy: bool
+    is_low_res: bool
+    recommended_fixes: dict[str, bool]
+
+    @field_validator("recommended_fixes")
+    @classmethod
+    def _validate_fix_keys(cls, v: dict[str, bool]) -> dict[str, bool]:
+        if set(v.keys()) != set(PREP_FIX_KEYS):
+            raise ValueError(
+                f"recommended_fixes must contain exact keys {list(PREP_FIX_KEYS)}"
+            )
+        return v
+
+
+class ImagePrepOptions(BaseModel):
+    """Universal 6-item image preparation checkboxes and associated slider controls."""
+
+    model_config = STRICT_CONFIG
+
+    # 6 Universal Checkboxes
+    enhance_image: bool = True
+    remove_blur: bool = False
+    upscale: bool = False
+    relight: bool = False
+    add_glow: bool = False
+    remove_background: bool = True
+
+    # Associated Slider Values
+    glow_intensity: int = Field(default=35, ge=0, le=100)
+    relight_strength: int = Field(default=40, ge=0, le=100)
+    sharpen_strength: int = Field(default=45, ge=0, le=100)
+    edge_feather_radius: float = Field(default=1.5, ge=0.0, le=10.0)
+    bg_threshold_sensitivity: int = Field(default=45, ge=0, le=100)
+
+    def effective_slider_values(self) -> dict[str, Any]:
+        """Return slider values with disabled checkboxes strictly neutralized."""
+        return {
+            "glow_intensity": self.glow_intensity if self.add_glow else 0,
+            "relight_strength": self.relight_strength if self.relight else 0,
+            "sharpen_strength": self.sharpen_strength if self.remove_blur else 0,
+            "edge_feather_radius": self.edge_feather_radius if self.remove_background else 0.0,
+            "bg_threshold_sensitivity": (
+                self.bg_threshold_sensitivity if self.remove_background else 0
+            ),
+        }
+
+
+class CutoutRefineOptions(BaseModel):
+    """Real-time edge refinement controls for transparent RGBA cutouts."""
+
+    model_config = STRICT_CONFIG
+
+    bg_threshold_sensitivity: int = Field(default=45, ge=0, le=100)
+    edge_feather_radius: float = Field(default=1.5, ge=0.0, le=10.0)

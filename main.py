@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, status
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
@@ -21,10 +21,18 @@ from config import (
     build_client_folder_name,
     get_default_config,
 )
+from preflight_engine import (
+    analyze_photo_quality,
+    build_default_options,
+    refine_existing_cutout,
+    run_preflight_processing,
+)
 from schemas import (
     BrandColors,
     CatalogItem,
     ClientProfileMeta,
+    CutoutRefineOptions,
+    ImagePrepOptions,
     SeasonalDiscount,
     TargetAudience,
     TargetMarket,
@@ -430,6 +438,348 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             "status": "READY_FOR_PREFLIGHT",
             "client_id": client_id,
             "client": final_client,
+        }
+
+    # ------------------------------------------------------------------
+    # Sprint 2: Pre-Flight Quality Check, 6-Item Prep & Cutout Studio
+    # ------------------------------------------------------------------
+
+    def _get_client_shots(client_id: str) -> list[dict[str, Any]]:
+        return [
+            rec
+            for rec in state_store.list_client_files(client_id)
+            if rec["asset_kind"] == "shot" and Path(rec["dest_path"]).exists()
+        ]
+
+    def _resolve_shot_record(client_id: str, shot_name: str) -> dict[str, Any]:
+        for rec in _get_client_shots(client_id):
+            if rec["filename"] == shot_name:
+                return rec
+        raise HTTPException(
+            status_code=404,
+            detail=f"Shot {shot_name!r} not found for client {client_id!r}",
+        )
+
+    def _analyze_client_shots(client_id: str) -> list[dict[str, Any]]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        proc_dirs = studio_config.ensure_client_processing_dirs(client["folder_name"])
+        enhanced_dir = proc_dirs["enhanced_shots"]
+        shots = _get_client_shots(client_id)
+        results: list[dict[str, Any]] = []
+
+        for shot in shots:
+            shot_name = shot["filename"]
+            shot_path = Path(shot["dest_path"])
+            stem = shot_path.stem
+            existing = state_store.get_photo_preflight(client_id, shot_name)
+
+            if existing is None:
+                report = analyze_photo_quality(shot_path)
+                default_opts = build_default_options(report)
+                enhanced_candidate = enhanced_dir / f"{stem}_enhanced.png"
+                cutout_candidate = enhanced_dir / f"{stem}_cutout.png"
+                manual_candidate = enhanced_dir / shot_name
+                is_manual = False
+                enhanced_path_str: Optional[str] = None
+                if manual_candidate.exists():
+                    is_manual = True
+                    enhanced_path_str = str(manual_candidate)
+                elif enhanced_candidate.exists():
+                    enhanced_path_str = str(enhanced_candidate)
+
+                existing = state_store.upsert_photo_preflight(
+                    client_id=client_id,
+                    shot_name=shot_name,
+                    relative_path=shot["relative_path"],
+                    quality=report.model_dump(),
+                    options=default_opts.model_dump(),
+                    enhanced_path=enhanced_path_str,
+                    cutout_path=str(cutout_candidate) if cutout_candidate.exists() else None,
+                    is_manual_override=is_manual,
+                )
+
+            enh_name = Path(existing["enhanced_path"]).name if existing.get("enhanced_path") else None
+            cut_name = Path(existing["cutout_path"]).name if existing.get("cutout_path") else None
+
+            results.append(
+                {
+                    "shot_name": shot_name,
+                    "batch_name": shot.get("batch_name", ""),
+                    "relative_path": shot["relative_path"],
+                    "quality": existing["quality"],
+                    "options": existing["options"],
+                    "is_manual_override": existing["is_manual_override"],
+                    "has_enhanced": bool(existing.get("enhanced_path") and Path(existing["enhanced_path"]).exists()),
+                    "has_cutout": bool(existing.get("cutout_path") and Path(existing["cutout_path"]).exists()),
+                    "original_url": f"/api/preflight/{client_id}/media/original/{shot_name}",
+                    "enhanced_url": (
+                        f"/api/preflight/{client_id}/media/enhanced/{enh_name}" if enh_name else None
+                    ),
+                    "cutout_url": (
+                        f"/api/preflight/{client_id}/media/cutout/{cut_name}" if cut_name else None
+                    ),
+                }
+            )
+        return results
+
+    @app.get("/preflight/{client_id}", response_class=HTMLResponse)
+    async def preflight_studio_page(request: Request, client_id: str) -> HTMLResponse:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        shots = _analyze_client_shots(client_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="preflight.html",
+            context={
+                "client": client,
+                "shots": shots,
+                "shots_json": json.dumps(shots),
+            },
+        )
+
+    @app.get("/api/preflight/{client_id}/analyze")
+    async def preflight_analyze_api(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        shots = _analyze_client_shots(client_id)
+        return {"client_id": client_id, "client": client, "shots": shots}
+
+    @app.post("/api/preflight/{client_id}/process/{shot_name}")
+    async def preflight_process_shot(
+        client_id: str, shot_name: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        shot = _resolve_shot_record(client_id, shot_name)
+        try:
+            body = await request.json()
+            options = ImagePrepOptions.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        proc_dirs = studio_config.ensure_client_processing_dirs(client["folder_name"])
+        shot_path = Path(shot["dest_path"])
+        report = analyze_photo_quality(shot_path)
+
+        result = run_preflight_processing(
+            source_path=shot_path,
+            enhanced_shots_dir=proc_dirs["enhanced_shots"],
+            options=options,
+        )
+
+        record = state_store.upsert_photo_preflight(
+            client_id=client_id,
+            shot_name=shot_name,
+            relative_path=shot["relative_path"],
+            quality=report.model_dump(),
+            options=options.model_dump(),
+            enhanced_path=result["enhanced_path"],
+            cutout_path=result["cutout_path"],
+            is_manual_override=False,
+        )
+
+        enh_name = Path(result["enhanced_path"]).name
+        cut_name = Path(result["cutout_path"]).name if result["cutout_path"] else None
+        return {
+            "client_id": client_id,
+            "shot_name": shot_name,
+            "applied_steps": result["applied_steps"],
+            "effective_sliders": result["effective_sliders"],
+            "cutout_engine": result["cutout_engine"],
+            "quality": record["quality"],
+            "options": record["options"],
+            "is_manual_override": False,
+            "enhanced_url": f"/api/preflight/{client_id}/media/enhanced/{enh_name}",
+            "cutout_url": f"/api/preflight/{client_id}/media/cutout/{cut_name}" if cut_name else None,
+        }
+
+    @app.post("/api/preflight/{client_id}/refine-cutout/{shot_name}")
+    async def preflight_refine_cutout(
+        client_id: str, shot_name: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        shot = _resolve_shot_record(client_id, shot_name)
+        try:
+            body = await request.json()
+            refine_opts = CutoutRefineOptions.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        proc_dirs = studio_config.ensure_client_processing_dirs(client["folder_name"])
+        cutout_path = refine_existing_cutout(
+            source_path=Path(shot["dest_path"]),
+            enhanced_shots_dir=proc_dirs["enhanced_shots"],
+            refine_options=refine_opts,
+        )
+
+        existing = state_store.get_photo_preflight(client_id, shot_name)
+        quality_data = (
+            existing["quality"]
+            if existing is not None
+            else analyze_photo_quality(Path(shot["dest_path"])).model_dump()
+        )
+        opts_data = (
+            dict(existing["options"])
+            if existing is not None
+            else build_default_options(analyze_photo_quality(Path(shot["dest_path"]))).model_dump()
+        )
+        opts_data["bg_threshold_sensitivity"] = refine_opts.bg_threshold_sensitivity
+        opts_data["edge_feather_radius"] = refine_opts.edge_feather_radius
+        opts_data["remove_background"] = True
+
+        state_store.upsert_photo_preflight(
+            client_id=client_id,
+            shot_name=shot_name,
+            relative_path=shot["relative_path"],
+            quality=quality_data,
+            options=opts_data,
+            enhanced_path=existing["enhanced_path"] if existing else None,
+            cutout_path=str(cutout_path),
+            is_manual_override=existing["is_manual_override"] if existing else False,
+        )
+
+        return {
+            "client_id": client_id,
+            "shot_name": shot_name,
+            "cutout_path": str(cutout_path),
+            "cutout_url": f"/api/preflight/{client_id}/media/cutout/{cutout_path.name}",
+            "refine_options": refine_opts.model_dump(),
+        }
+
+    @app.post("/api/preflight/{client_id}/manual-upload/{shot_name}")
+    async def preflight_manual_upload(
+        client_id: str,
+        shot_name: str,
+        file: UploadFile = File(...),
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        shot = _resolve_shot_record(client_id, shot_name)
+        if not file.filename:
+            raise HTTPException(status_code=422, detail="Uploaded file must have a filename")
+        ext = Path(file.filename).suffix.lower()
+        if ext not in {".png", ".jpg", ".jpeg"}:
+            raise HTTPException(
+                status_code=422,
+                detail="Manual retouch must be a .png, .jpg, or .jpeg image",
+            )
+
+        content = await file.read()
+        if not content:
+            raise HTTPException(status_code=422, detail="Uploaded file is empty")
+
+        proc_dirs = studio_config.ensure_client_processing_dirs(client["folder_name"])
+        stem = Path(shot_name).stem
+        manual_filename = f"{stem}_manual{ext}"
+        manual_path = proc_dirs["enhanced_shots"] / manual_filename
+        manual_path.write_bytes(content)
+
+        # If PNG with alpha, treat as cutout preview too
+        cutout_path_str: Optional[str] = None
+        if ext == ".png":
+            cutout_path_str = str(manual_path)
+
+        existing = state_store.get_photo_preflight(client_id, shot_name)
+        report = analyze_photo_quality(manual_path)
+        opts_data = (
+            existing["options"]
+            if existing is not None
+            else build_default_options(report).model_dump()
+        )
+
+        state_store.upsert_photo_preflight(
+            client_id=client_id,
+            shot_name=shot_name,
+            relative_path=shot["relative_path"],
+            quality=report.model_dump(),
+            options=opts_data,
+            enhanced_path=str(manual_path),
+            cutout_path=cutout_path_str,
+            is_manual_override=True,
+        )
+
+        return {
+            "client_id": client_id,
+            "shot_name": shot_name,
+            "is_manual_override": True,
+            "enhanced_path": str(manual_path),
+            "enhanced_url": f"/api/preflight/{client_id}/media/enhanced/{manual_filename}",
+            "cutout_url": (
+                f"/api/preflight/{client_id}/media/cutout/{manual_filename}"
+                if cutout_path_str
+                else None
+            ),
+        }
+
+    @app.get("/api/preflight/{client_id}/media/{kind}/{filename}")
+    async def preflight_media(client_id: str, kind: str, filename: str) -> FileResponse:
+        if kind not in {"original", "enhanced", "cutout"}:
+            raise HTTPException(status_code=400, detail=f"Unsupported media kind {kind!r}")
+
+        # Strict path traversal protection
+        if (
+            Path(filename).name != filename
+            or ".." in filename
+            or "/" in filename
+            or "\\" in filename
+        ):
+            raise HTTPException(status_code=400, detail="Invalid filename")
+
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        proc_dirs = studio_config.ensure_client_processing_dirs(client["folder_name"])
+        if kind == "original":
+            shot = _resolve_shot_record(client_id, filename)
+            target = Path(shot["dest_path"]).resolve()
+            allowed_root = proc_dirs["client_dir"].resolve()
+        else:
+            allowed_root = proc_dirs["enhanced_shots"].resolve()
+            target = (allowed_root / filename).resolve()
+
+        try:
+            target.relative_to(allowed_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Access denied") from exc
+
+        if not target.exists() or not target.is_file():
+            raise HTTPException(status_code=404, detail=f"Media file {filename!r} not found")
+
+        return FileResponse(path=str(target))
+
+    @app.post("/api/preflight/{client_id}/approve")
+    async def preflight_approve(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        if client["status"] not in ("READY_FOR_PREFLIGHT", "READY_FOR_PLANNING"):
+            raise HTTPException(
+                status_code=400,
+                detail="Client must be in READY_FOR_PREFLIGHT before approving pre-flight",
+            )
+        state_store.transition_client_status(client_id, "READY_FOR_PLANNING")
+        updated = state_store.get_client(client_id)
+        return {
+            "status": "READY_FOR_PLANNING",
+            "client_id": client_id,
+            "client": updated,
         }
 
     return app

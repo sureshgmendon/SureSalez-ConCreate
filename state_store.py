@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -89,6 +90,21 @@ class StateStore:
                         sha256_verified INTEGER NOT NULL DEFAULT 1,
                         ingested_at TEXT NOT NULL,
                         UNIQUE(client_id, relative_path),
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS photo_preflight (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        client_id TEXT NOT NULL,
+                        shot_name TEXT NOT NULL,
+                        relative_path TEXT NOT NULL,
+                        quality_json TEXT NOT NULL,
+                        options_json TEXT NOT NULL,
+                        enhanced_path TEXT,
+                        cutout_path TEXT,
+                        is_manual_override INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(client_id, shot_name),
                         FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
                     );
                     """
@@ -282,10 +298,10 @@ class StateStore:
         current_status = client_row["status"] if client_row else "ACTIVE_PARTIAL"
         schema_valid = bool(client_row["schema_valid"]) if client_row else False
 
-        if current_status != "READY_FOR_PREFLIGHT":
+        if current_status not in ("READY_FOR_PREFLIGHT", "READY_FOR_PLANNING"):
             new_status = "VERIFIED" if (schema_valid and photo_count > 0) else "ACTIVE_PARTIAL"
         else:
-            new_status = "READY_FOR_PREFLIGHT"
+            new_status = current_status
 
         conn.execute(
             """
@@ -417,7 +433,12 @@ class StateStore:
                 conn.close()
 
     def transition_client_status(self, client_id: str, status: str) -> None:
-        allowed = {"ACTIVE_PARTIAL", "VERIFIED", "READY_FOR_PREFLIGHT"}
+        allowed = {
+            "ACTIVE_PARTIAL",
+            "VERIFIED",
+            "READY_FOR_PREFLIGHT",
+            "READY_FOR_PLANNING",
+        }
         if status not in allowed:
             raise ValueError(f"Unsupported status {status!r}; expected one of {allowed}")
         now = _utc_now()
@@ -429,6 +450,92 @@ class StateStore:
                     (status, now, client_id),
                 )
                 conn.commit()
+            finally:
+                conn.close()
+
+    def upsert_photo_preflight(
+        self,
+        *,
+        client_id: str,
+        shot_name: str,
+        relative_path: str,
+        quality: dict[str, Any],
+        options: dict[str, Any],
+        enhanced_path: Optional[str] = None,
+        cutout_path: Optional[str] = None,
+        is_manual_override: bool = False,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        quality_json = json.dumps(quality)
+        options_json = json.dumps(options)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO photo_preflight (
+                        client_id, shot_name, relative_path, quality_json, options_json,
+                        enhanced_path, cutout_path, is_manual_override, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(client_id, shot_name) DO UPDATE SET
+                        relative_path = excluded.relative_path,
+                        quality_json = excluded.quality_json,
+                        options_json = excluded.options_json,
+                        enhanced_path = COALESCE(excluded.enhanced_path, photo_preflight.enhanced_path),
+                        cutout_path = COALESCE(excluded.cutout_path, photo_preflight.cutout_path),
+                        is_manual_override = excluded.is_manual_override,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        client_id,
+                        shot_name,
+                        relative_path,
+                        quality_json,
+                        options_json,
+                        enhanced_path,
+                        cutout_path,
+                        1 if is_manual_override else 0,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM photo_preflight WHERE client_id = ? AND shot_name = ?",
+                    (client_id, shot_name),
+                ).fetchone()
+                return self._decode_preflight_row(row)
+            finally:
+                conn.close()
+
+    def _decode_preflight_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["quality"] = json.loads(data.pop("quality_json"))
+        data["options"] = json.loads(data.pop("options_json"))
+        data["is_manual_override"] = bool(data["is_manual_override"])
+        return data
+
+    def get_photo_preflight(self, client_id: str, shot_name: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM photo_preflight WHERE client_id = ? AND shot_name = ?",
+                    (client_id, shot_name),
+                ).fetchone()
+                return self._decode_preflight_row(row) if row else None
+            finally:
+                conn.close()
+
+    def list_photo_preflight(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM photo_preflight WHERE client_id = ? ORDER BY shot_name ASC",
+                    (client_id,),
+                ).fetchall()
+                return [self._decode_preflight_row(r) for r in rows]
             finally:
                 conn.close()
 

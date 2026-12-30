@@ -65,7 +65,7 @@
       </thead>
       <tbody class="divide-y divide-slate-800 text-sm">
         {% for client in clients %}
-        {% set can_start = client.schema_valid and client.has_photos and client.logo_ready and client.status != 'READY_FOR_PREFLIGHT' %}
+        {% set can_start = client.schema_valid and client.has_photos and client.logo_ready and client.status not in ('READY_FOR_PREFLIGHT', 'READY_FOR_PLANNING') %}
         <tr class="hover:bg-slate-800/40 transition" id="row-{{ client.client_id }}">
           <td class="px-5 py-4">
             <div class="font-semibold text-white">{{ client.business_name or client.client_id }}</div>
@@ -112,7 +112,11 @@
             {{ client.total_verified_bytes | format_bytes }}
           </td>
           <td class="px-4 py-4">
-            {% if client.status == 'READY_FOR_PREFLIGHT' %}
+            {% if client.status == 'READY_FOR_PLANNING' %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                READY_FOR_PLANNING
+              </span>
+            {% elif client.status == 'READY_FOR_PREFLIGHT' %}
               <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
                 READY_FOR_PREFLIGHT
               </span>
@@ -127,10 +131,10 @@
             {% endif %}
           </td>
           <td class="px-5 py-4 text-right">
-            {% if client.status == 'READY_FOR_PREFLIGHT' %}
-              <button disabled class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 cursor-not-allowed">
-                Preflight Ready
-              </button>
+            {% if client.status in ('READY_FOR_PREFLIGHT', 'READY_FOR_PLANNING') %}
+              <a href="/preflight/{{ client.client_id }}" class="inline-block px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+                [ Open Pre-Flight Studio ]
+              </a>
             {% else %}
               <button
                 onclick="startPipeline('{{ client.client_id }}')"

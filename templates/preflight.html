@@ -1,0 +1,394 @@
+{% extends "base.html" %}
+{% block title %}Pre-Flight Studio — {{ client.business_name or client.client_id }}{% endblock %}
+
+{% block content %}
+<style>
+  .checkerboard {
+    background-color: #1e293b;
+    background-image:
+      linear-gradient(45deg, #334155 25%, transparent 25%),
+      linear-gradient(-45deg, #334155 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #334155 75%),
+      linear-gradient(-45deg, transparent 75%, #334155 75%);
+    background-size: 20px 20px;
+    background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+  }
+  input[type="range"]:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+</style>
+
+<div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+  <div>
+    <div class="flex items-center gap-3">
+      <a href="/" class="text-xs text-slate-400 hover:text-amber-300 transition">&larr; Dashboard</a>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+        {{ client.status }}
+      </span>
+    </div>
+    <h2 class="text-2xl font-bold text-white mt-2">
+      Split-Screen Pre-Flight Studio &middot; {{ client.business_name or client.client_id }}
+    </h2>
+    <p class="text-xs text-slate-400 font-mono mt-0.5">{{ client.folder_name }}</p>
+  </div>
+  <div class="flex items-center gap-3">
+    <button onclick="approvePreflight()" class="px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition">
+      [ Approve Pre-Flight &amp; Continue ]
+    </button>
+  </div>
+</div>
+
+<div id="studio-toast" class="hidden mb-5 rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+<!-- Photo Selector Strip -->
+<section class="bg-slate-900 border border-slate-800 rounded-xl p-4 mb-6">
+  <div class="flex items-center justify-between mb-3">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">
+      Verified Client Shots ({{ shots | length }})
+    </h3>
+    <span class="text-xs text-slate-500">Click a shot to inspect &amp; refine</span>
+  </div>
+  {% if shots %}
+  <div class="flex gap-3 overflow-x-auto pb-2" id="shot-strip">
+    {% for shot in shots %}
+    <button
+      type="button"
+      onclick="selectShot({{ loop.index0 }})"
+      id="shot-tab-{{ loop.index0 }}"
+      class="shrink-0 w-56 text-left rounded-lg border p-2.5 transition bg-slate-950 border-slate-800 hover:border-amber-400/60"
+    >
+      <div class="flex items-center justify-between gap-2 mb-1.5">
+        <span class="text-xs font-mono font-semibold text-white truncate">{{ shot.shot_name }}</span>
+        {% if shot.batch_name %}
+          <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{{ shot.batch_name }}</span>
+        {% endif %}
+      </div>
+      <div class="flex flex-wrap gap-1">
+        <span class="text-[10px] px-1.5 py-0.5 rounded font-semibold
+          {% if shot.quality.is_blurry %}bg-rose-500/20 text-rose-300{% else %}bg-emerald-500/20 text-emerald-300{% endif %}">
+          {% if shot.quality.is_blurry %}Blurry{% else %}Sharp{% endif %}
+        </span>
+        <span class="text-[10px] px-1.5 py-0.5 rounded font-semibold
+          {% if shot.quality.is_dark %}bg-amber-500/20 text-amber-300{% else %}bg-emerald-500/20 text-emerald-300{% endif %}">
+          {% if shot.quality.is_dark %}Dark{% else %}Well-Lit{% endif %}
+        </span>
+        <span class="text-[10px] px-1.5 py-0.5 rounded font-semibold
+          {% if shot.quality.is_low_res %}bg-amber-500/20 text-amber-300{% else %}bg-emerald-500/20 text-emerald-300{% endif %}">
+          {% if shot.quality.is_low_res %}Low-Res{% else %}Hi-Res{% endif %}
+        </span>
+        {% if shot.is_manual_override %}
+          <span class="text-[10px] px-1.5 py-0.5 rounded font-semibold bg-indigo-500/25 text-indigo-200">Manual Override</span>
+        {% endif %}
+      </div>
+    </button>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="text-sm text-slate-400">No verified product shots found for this client.</p>
+  {% endif %}
+</section>
+
+{% if shots %}
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Split-Screen Cutout Edge Inspector -->
+  <div class="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl p-5">
+    <div class="flex items-center justify-between mb-4">
+      <h3 class="text-sm font-semibold text-white">Split-Screen Cutout Edge Inspector</h3>
+      <div class="text-xs text-slate-400 font-mono" id="active-metrics"></div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div>
+        <div class="text-xs uppercase tracking-wider text-slate-400 mb-2">Original (02_Processing)</div>
+        <div class="rounded-lg overflow-hidden border border-slate-800 bg-slate-950 aspect-square flex items-center justify-center">
+          <img id="preview-original" src="" alt="Original Shot" class="max-w-full max-h-full object-contain" />
+        </div>
+      </div>
+      <div>
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs uppercase tracking-wider text-slate-400">Cleaned / Cutout Preview</span>
+          <span id="preview-mode-badge" class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">Ready</span>
+        </div>
+        <div class="checkerboard rounded-lg overflow-hidden border border-slate-800 aspect-square flex items-center justify-center">
+          <img id="preview-result" src="" alt="Cleaned or Cutout Preview" class="max-w-full max-h-full object-contain" />
+        </div>
+      </div>
+    </div>
+
+    <!-- Manual Fallback Upload -->
+    <div class="mt-5 pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <p class="text-xs font-semibold text-slate-200">Manual Fallback (Photoshop / Lightroom)</p>
+        <p class="text-[11px] text-slate-400">Uploads into <code>enhanced_shots/</code> with <code>is_manual_override=True</code>.</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <input type="file" id="manual-upload-input" accept=".png,.jpg,.jpeg" class="text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:bg-slate-800 file:text-slate-200" />
+        <button type="button" onclick="uploadManualEdit()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500 text-white hover:bg-indigo-400 transition whitespace-nowrap">
+          [ Upload Manual Photoshop/Lightroom Edit ]
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Properties Panel: Universal 6 Checkboxes + Locked Sliders -->
+  <aside class="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between">
+    <div>
+      <h3 class="text-sm font-semibold text-amber-400 uppercase tracking-wider mb-1">Universal 6-Item Prep</h3>
+      <p class="text-[11px] text-slate-400 mb-4">Sliders remain locked until their checkbox is ticked.</p>
+
+      <div class="space-y-4">
+        <label class="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+          <span class="text-sm text-white font-medium">1. Enhance Image</span>
+          <input type="checkbox" id="chk-enhance_image" class="w-4 h-4 accent-amber-500" />
+        </label>
+
+        <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-sm text-white font-medium">2. Remove Blur</span>
+            <input type="checkbox" id="chk-remove_blur" onchange="syncSliders()" class="w-4 h-4 accent-amber-500" />
+          </label>
+          <div class="mt-2">
+            <div class="flex justify-between text-[11px] text-slate-400">
+              <span>Sharpen Strength</span><span id="val-sharpen_strength">45</span>
+            </div>
+            <input type="range" id="sld-sharpen_strength" min="0" max="100" value="45" oninput="updateVal('sharpen_strength')" class="w-full accent-amber-500" />
+          </div>
+        </div>
+
+        <label class="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+          <span class="text-sm text-white font-medium">3. Upscale (&ge;1080px)</span>
+          <input type="checkbox" id="chk-upscale" class="w-4 h-4 accent-amber-500" />
+        </label>
+
+        <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-sm text-white font-medium">4. Relight</span>
+            <input type="checkbox" id="chk-relight" onchange="syncSliders()" class="w-4 h-4 accent-amber-500" />
+          </label>
+          <div class="mt-2">
+            <div class="flex justify-between text-[11px] text-slate-400">
+              <span>Relight Strength</span><span id="val-relight_strength">40</span>
+            </div>
+            <input type="range" id="sld-relight_strength" min="0" max="100" value="40" oninput="updateVal('relight_strength')" class="w-full accent-amber-500" />
+          </div>
+        </div>
+
+        <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-sm text-white font-medium">5. Add Glow</span>
+            <input type="checkbox" id="chk-add_glow" onchange="syncSliders()" class="w-4 h-4 accent-amber-500" />
+          </label>
+          <div class="mt-2">
+            <div class="flex justify-between text-[11px] text-slate-400">
+              <span>Glow Intensity</span><span id="val-glow_intensity">35</span>
+            </div>
+            <input type="range" id="sld-glow_intensity" min="0" max="100" value="35" oninput="updateVal('glow_intensity')" class="w-full accent-amber-500" />
+          </div>
+        </div>
+
+        <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-sm text-white font-medium">6. Remove Background</span>
+            <input type="checkbox" id="chk-remove_background" onchange="syncSliders()" class="w-4 h-4 accent-amber-500" />
+          </label>
+          <div class="mt-2 space-y-2">
+            <div>
+              <div class="flex justify-between text-[11px] text-slate-400">
+                <span>Edge Feathering Radius</span><span id="val-edge_feather_radius">1.5</span>
+              </div>
+              <input type="range" id="sld-edge_feather_radius" min="0" max="10" step="0.5" value="1.5" oninput="updateVal('edge_feather_radius')" class="w-full accent-amber-500" />
+            </div>
+            <div>
+              <div class="flex justify-between text-[11px] text-slate-400">
+                <span>Background Threshold Sensitivity</span><span id="val-bg_threshold_sensitivity">45</span>
+              </div>
+              <input type="range" id="sld-bg_threshold_sensitivity" min="0" max="100" value="45" oninput="updateVal('bg_threshold_sensitivity')" class="w-full accent-amber-500" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="mt-6 space-y-2.5">
+      <button type="button" onclick="runSmartCleanup()" class="w-full py-2.5 rounded-lg text-sm font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+        [ Run Smart Cleanup ]
+      </button>
+      <button type="button" id="btn-refine-cutout" onclick="refineCutout()" class="w-full py-2 rounded-lg text-xs font-semibold bg-slate-800 text-slate-100 border border-slate-700 hover:bg-slate-700 transition">
+        [ Live Refine Cutout Edges ]
+      </button>
+    </div>
+  </aside>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CLIENT_ID = {{ client.client_id | tojson }};
+const SHOTS = {{ shots_json | safe }};
+let activeIndex = 0;
+
+function toast(msg, ok = true) {
+  const el = document.getElementById("studio-toast");
+  el.textContent = msg;
+  el.className = "mb-5 rounded-lg px-4 py-3 text-sm font-medium border " + (
+    ok ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+       : "bg-rose-500/15 text-rose-200 border-rose-500/30"
+  );
+}
+
+function updateVal(id) {
+  const slider = document.getElementById(`sld-${id}`);
+  document.getElementById(`val-${id}`).textContent = slider.value;
+}
+
+function syncSliders() {
+  const map = {
+    remove_blur: ["sharpen_strength"],
+    relight: ["relight_strength"],
+    add_glow: ["glow_intensity"],
+    remove_background: ["edge_feather_radius", "bg_threshold_sensitivity"],
+  };
+  for (const [chk, sliders] of Object.entries(map)) {
+    const enabled = document.getElementById(`chk-${chk}`).checked;
+    for (const s of sliders) {
+      document.getElementById(`sld-${s}`).disabled = !enabled;
+    }
+  }
+  const bgEnabled = document.getElementById("chk-remove_background").checked;
+  document.getElementById("btn-refine-cutout").disabled = !bgEnabled;
+}
+
+function selectShot(idx) {
+  if (!SHOTS.length) return;
+  activeIndex = idx;
+  SHOTS.forEach((_, i) => {
+    const tab = document.getElementById(`shot-tab-${i}`);
+    if (tab) {
+      tab.className = "shrink-0 w-56 text-left rounded-lg border p-2.5 transition " + (
+        i === idx ? "bg-slate-800 border-amber-400" : "bg-slate-950 border-slate-800 hover:border-amber-400/60"
+      );
+    }
+  });
+
+  const shot = SHOTS[idx];
+  const bust = `?t=${Date.now()}`;
+  document.getElementById("preview-original").src = shot.original_url + bust;
+  const resultUrl = shot.cutout_url || shot.enhanced_url || shot.original_url;
+  document.getElementById("preview-result").src = resultUrl + bust;
+  document.getElementById("preview-mode-badge").textContent = shot.is_manual_override
+    ? "Manual Override"
+    : (shot.cutout_url ? "RGBA Cutout" : (shot.enhanced_url ? "Enhanced" : "Original"));
+
+  const q = shot.quality;
+  document.getElementById("active-metrics").textContent =
+    `${q.width}x${q.height} | Blur: ${q.blur_score} | Exp: ${q.exposure_mean} | Noise: ${q.noise_score}`;
+
+  const opts = shot.options;
+  for (const k of ["enhance_image", "remove_blur", "upscale", "relight", "add_glow", "remove_background"]) {
+    document.getElementById(`chk-${k}`).checked = Boolean(opts[k]);
+  }
+  for (const s of ["sharpen_strength", "relight_strength", "glow_intensity", "edge_feather_radius", "bg_threshold_sensitivity"]) {
+    document.getElementById(`sld-${s}`).value = opts[s];
+    updateVal(s);
+  }
+  syncSliders();
+}
+
+function collectOptions() {
+  return {
+    enhance_image: document.getElementById("chk-enhance_image").checked,
+    remove_blur: document.getElementById("chk-remove_blur").checked,
+    upscale: document.getElementById("chk-upscale").checked,
+    relight: document.getElementById("chk-relight").checked,
+    add_glow: document.getElementById("chk-add_glow").checked,
+    remove_background: document.getElementById("chk-remove_background").checked,
+    glow_intensity: parseInt(document.getElementById("sld-glow_intensity").value, 10),
+    relight_strength: parseInt(document.getElementById("sld-relight_strength").value, 10),
+    sharpen_strength: parseInt(document.getElementById("sld-sharpen_strength").value, 10),
+    edge_feather_radius: parseFloat(document.getElementById("sld-edge_feather_radius").value),
+    bg_threshold_sensitivity: parseInt(document.getElementById("sld-bg_threshold_sensitivity").value, 10),
+  };
+}
+
+async function runSmartCleanup() {
+  const shot = SHOTS[activeIndex];
+  const res = await fetch(`/api/preflight/${encodeURIComponent(CLIENT_ID)}/process/${encodeURIComponent(shot.shot_name)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(collectOptions()),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    toast(`Cleanup failed: ${JSON.stringify(data.detail)}`, false);
+    return;
+  }
+  shot.enhanced_url = data.enhanced_url;
+  shot.cutout_url = data.cutout_url;
+  shot.options = data.options;
+  shot.is_manual_override = false;
+  selectShot(activeIndex);
+  toast(`Smart Cleanup completed (${data.applied_steps.join(", ")}).`, true);
+}
+
+async function refineCutout() {
+  const shot = SHOTS[activeIndex];
+  const payload = {
+    bg_threshold_sensitivity: parseInt(document.getElementById("sld-bg_threshold_sensitivity").value, 10),
+    edge_feather_radius: parseFloat(document.getElementById("sld-edge_feather_radius").value),
+  };
+  const res = await fetch(`/api/preflight/${encodeURIComponent(CLIENT_ID)}/refine-cutout/${encodeURIComponent(shot.shot_name)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    toast(`Cutout refine failed: ${JSON.stringify(data.detail)}`, false);
+    return;
+  }
+  shot.cutout_url = data.cutout_url;
+  selectShot(activeIndex);
+  toast("Cutout edges refined.", true);
+}
+
+async function uploadManualEdit() {
+  const input = document.getElementById("manual-upload-input");
+  if (!input.files.length) {
+    toast("Please choose a retouched PNG/JPG file first.", false);
+    return;
+  }
+  const shot = SHOTS[activeIndex];
+  const formData = new FormData();
+  formData.append("file", input.files[0]);
+  const res = await fetch(`/api/preflight/${encodeURIComponent(CLIENT_ID)}/manual-upload/${encodeURIComponent(shot.shot_name)}`, {
+    method: "POST",
+    body: formData,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    toast(`Upload failed: ${JSON.stringify(data.detail)}`, false);
+    return;
+  }
+  shot.enhanced_url = data.enhanced_url;
+  shot.cutout_url = data.cutout_url || shot.cutout_url;
+  shot.is_manual_override = true;
+  selectShot(activeIndex);
+  toast("Manual Photoshop/Lightroom edit saved as active override.", true);
+}
+
+async function approvePreflight() {
+  const res = await fetch(`/api/preflight/${encodeURIComponent(CLIENT_ID)}/approve`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) {
+    toast(`Approval failed: ${JSON.stringify(data.detail)}`, false);
+    return;
+  }
+  toast(`Client transitioned to ${data.status}. Returning to dashboard...`, true);
+  setTimeout(() => { window.location.href = "/"; }, 700);
+}
+
+if (SHOTS.length) selectShot(0);
+</script>
+{% endblock %}
