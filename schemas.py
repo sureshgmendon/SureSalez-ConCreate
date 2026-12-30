@@ -910,3 +910,76 @@ class DesignerLayerSwapRequest(BaseModel):
     slot_id: int | str
     target_layer: VisualLayerKey
     override_value: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Sprint 9: Multi-Language Copywriting, UTF-8 ZIP Export & Delivery Routing
+# ---------------------------------------------------------------------------
+
+CaptionLanguageTone = Literal["english", "hinglish", "marathi_english"]
+
+
+class SmartOfferSuggestionsResponse(BaseModel):
+    model_config = STRICT_CONFIG
+
+    client_id: str
+    category: str
+    used_fallback: bool
+    offers: list[str]
+
+
+class CaptionGenerateRequest(BaseModel):
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    language_tone: CaptionLanguageTone = "english"
+    include_emojis: bool = True
+    target_city_override: Optional[str] = None
+
+
+class CaptionGenerateResponse(BaseModel):
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    resolved_city: str
+    language_tone: CaptionLanguageTone
+    include_emojis: bool
+    hidden_headline_preserved: bool
+    preserved_headline_text: Optional[str] = None
+    caption_body: str
+    whatsapp_cta: str
+    hashtags: list[str]
+    full_text: str
+    copy_engine: str = "deterministic_local"
+
+
+class ExportPackRequest(BaseModel):
+    model_config = STRICT_CONFIG
+
+    slot_ids: Optional[list[int | str]] = None
+    include_1x1: bool = True
+    approved_captions: dict[str, str] = Field(default_factory=dict)
+    delivery_mode: Literal["approval_portal", "direct_auto_publish", "zip_only"] = "approval_portal"
+
+
+class ExportPackResult(BaseModel):
+    model_config = STRICT_CONFIG
+
+    export_id: str
+    client_id: str
+    zip_path: str
+    included_files: list[str]
+    utf8_verified: bool
+    aspect_counts: dict[str, int]
+    delivery_mode: str
+    approval_portal_url: Optional[str] = None
+    approval_token: Optional[str] = None
+    auto_publish_status: Optional[str] = None
+    created_at: str
+
+
+class ClientApprovalAction(BaseModel):
+    model_config = STRICT_CONFIG
+
+    decision: Literal["approved", "changes_requested"]
+    client_note: Optional[str] = None

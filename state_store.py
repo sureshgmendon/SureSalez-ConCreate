@@ -281,6 +281,34 @@ class StateStore:
                         assigned_at TEXT NOT NULL,
                         PRIMARY KEY (client_id, slot_id)
                     );
+
+                    CREATE TABLE IF NOT EXISTS slot_captions (
+                        client_id TEXT NOT NULL,
+                        slot_id TEXT NOT NULL,
+                        language_tone TEXT NOT NULL,
+                        include_emojis INTEGER NOT NULL DEFAULT 1,
+                        resolved_city TEXT NOT NULL,
+                        hidden_headline_preserved INTEGER NOT NULL DEFAULT 0,
+                        full_text TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (client_id, slot_id)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS export_packs (
+                        export_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        zip_path TEXT NOT NULL,
+                        included_files_json TEXT NOT NULL,
+                        utf8_verified INTEGER NOT NULL DEFAULT 1,
+                        delivery_mode TEXT NOT NULL,
+                        approval_token TEXT UNIQUE,
+                        approval_status TEXT,
+                        client_note TEXT,
+                        auto_publish_status TEXT,
+                        auto_publish_log_json TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -481,6 +509,7 @@ class StateStore:
             "READY_FOR_BADGE_STUDIO",
             "READY_FOR_UNIQUENESS_GATE",
             "READY_FOR_EXPORT",
+            "EXPORTED",
         ):
             new_status = "VERIFIED" if (schema_valid and photo_count > 0) else "ACTIVE_PARTIAL"
         else:
@@ -627,6 +656,7 @@ class StateStore:
             "READY_FOR_BADGE_STUDIO",
             "READY_FOR_UNIQUENESS_GATE",
             "READY_FOR_EXPORT",
+            "EXPORTED",
         }
         if status not in allowed:
             raise ValueError(f"Unsupported status {status!r}; expected one of {allowed}")
@@ -1711,6 +1741,217 @@ class StateStore:
                     (client_id,),
                 ).fetchall()
                 return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Sprint 9: Slot Captions, Export Packs & Client Approval Portal
+    # ------------------------------------------------------------------
+
+    def upsert_slot_caption(
+        self,
+        *,
+        client_id: str,
+        slot_id: str | int,
+        language_tone: str,
+        include_emojis: bool,
+        resolved_city: str,
+        hidden_headline_preserved: bool,
+        full_text: str,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        slot_key = str(slot_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO slot_captions (
+                        client_id, slot_id, language_tone, include_emojis,
+                        resolved_city, hidden_headline_preserved, full_text, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(client_id, slot_id) DO UPDATE SET
+                        language_tone = excluded.language_tone,
+                        include_emojis = excluded.include_emojis,
+                        resolved_city = excluded.resolved_city,
+                        hidden_headline_preserved = excluded.hidden_headline_preserved,
+                        full_text = excluded.full_text,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        client_id,
+                        slot_key,
+                        language_tone,
+                        1 if include_emojis else 0,
+                        resolved_city,
+                        1 if hidden_headline_preserved else 0,
+                        full_text,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM slot_captions WHERE client_id = ? AND slot_id = ?",
+                    (client_id, slot_key),
+                ).fetchone()
+                d = dict(row)
+                d["include_emojis"] = bool(d["include_emojis"])
+                d["hidden_headline_preserved"] = bool(d["hidden_headline_preserved"])
+                return d
+            finally:
+                conn.close()
+
+    def get_slot_caption(self, client_id: str, slot_id: str | int) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM slot_captions WHERE client_id = ? AND slot_id = ?",
+                    (client_id, str(slot_id)),
+                ).fetchone()
+                if not row:
+                    return None
+                d = dict(row)
+                d["include_emojis"] = bool(d["include_emojis"])
+                d["hidden_headline_preserved"] = bool(d["hidden_headline_preserved"])
+                return d
+            finally:
+                conn.close()
+
+    def list_slot_captions(self, client_id: str) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM slot_captions WHERE client_id = ?", (client_id,)
+                ).fetchall()
+                out: dict[str, dict[str, Any]] = {}
+                for r in rows:
+                    d = dict(r)
+                    d["include_emojis"] = bool(d["include_emojis"])
+                    d["hidden_headline_preserved"] = bool(d["hidden_headline_preserved"])
+                    out[d["slot_id"]] = d
+                return out
+            finally:
+                conn.close()
+
+    def create_export_pack(
+        self,
+        *,
+        export_id: str,
+        client_id: str,
+        zip_path: str,
+        included_files: list[str],
+        utf8_verified: bool,
+        delivery_mode: str,
+        approval_token: Optional[str] = None,
+        approval_status: Optional[str] = None,
+        auto_publish_status: Optional[str] = None,
+        auto_publish_log: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO export_packs (
+                        export_id, client_id, zip_path, included_files_json, utf8_verified,
+                        delivery_mode, approval_token, approval_status, client_note,
+                        auto_publish_status, auto_publish_log_json, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+                    """,
+                    (
+                        export_id,
+                        client_id,
+                        zip_path,
+                        json.dumps(included_files),
+                        1 if utf8_verified else 0,
+                        delivery_mode,
+                        approval_token,
+                        approval_status,
+                        auto_publish_status,
+                        json.dumps(auto_publish_log or {}),
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM export_packs WHERE export_id = ?", (export_id,)
+                ).fetchone()
+                return self._decode_export_row(row)
+            finally:
+                conn.close()
+
+    def _decode_export_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["included_files"] = json.loads(d.pop("included_files_json"))
+        d["utf8_verified"] = bool(d["utf8_verified"])
+        d["auto_publish_log"] = json.loads(d.pop("auto_publish_log_json") or "{}")
+        return d
+
+    def get_export_pack(self, export_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM export_packs WHERE export_id = ?", (export_id,)
+                ).fetchone()
+                return self._decode_export_row(row) if row else None
+            finally:
+                conn.close()
+
+    def get_export_pack_by_token(self, approval_token: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM export_packs WHERE approval_token = ?", (approval_token,)
+                ).fetchone()
+                return self._decode_export_row(row) if row else None
+            finally:
+                conn.close()
+
+    def list_client_export_packs(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM export_packs WHERE client_id = ? ORDER BY created_at DESC",
+                    (client_id,),
+                ).fetchall()
+                return [self._decode_export_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    def update_export_approval(
+        self,
+        *,
+        approval_token: str,
+        decision: str,
+        client_note: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        now = _utc_now()
+        status_label = "APPROVED" if decision == "approved" else "CHANGES_REQUESTED"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE export_packs
+                    SET approval_status = ?, client_note = ?, updated_at = ?
+                    WHERE approval_token = ?
+                    """,
+                    (status_label, client_note, now, approval_token),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM export_packs WHERE approval_token = ?", (approval_token,)
+                ).fetchone()
+                return self._decode_export_row(row) if row else None
             finally:
                 conn.close()
 

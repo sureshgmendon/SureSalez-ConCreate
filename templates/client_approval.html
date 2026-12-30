@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ client.business_name or client.client_id }} — Campaign Approval</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+  <header class="px-5 py-5 text-center border-b border-slate-800" style="background: {{ client.primary_hex or '#1E3A8A' }}22">
+    <div class="w-12 h-12 mx-auto rounded-xl font-black text-white flex items-center justify-center text-lg shadow" style="background: {{ client.primary_hex or '#1E3A8A' }}">
+      {{ (client.business_name or 'SS')[:2].upper() }}
+    </div>
+    <h1 class="text-lg font-bold text-white mt-2">{{ client.business_name or client.client_id }}</h1>
+    <p class="text-xs text-slate-400">Campaign Pack Review &middot; Status: <span id="status-badge" class="font-semibold text-amber-300">{{ pack.approval_status or 'PENDING' }}</span></p>
+  </header>
+
+  <main class="max-w-lg mx-auto px-4 py-6 space-y-5">
+    <div id="portal-toast" class="hidden rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+    {% for slot_id, cap in captions.items() %}
+    <article class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+      <div class="text-xs font-mono text-amber-300">Post {{ loop.index }}</div>
+      <p class="text-sm text-slate-200 whitespace-pre-line leading-relaxed">{{ cap.full_text }}</p>
+    </article>
+    {% endfor %}
+
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+      <label class="block text-xs text-slate-400">Feedback / Change Request Note (optional)</label>
+      <textarea id="client-note" rows="3" class="w-full rounded-lg bg-slate-950 border border-slate-700 p-3 text-sm text-white" placeholder="Share any quick tweaks you'd like..."></textarea>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <button type="button" onclick="respond('approved')" class="w-full py-3 rounded-xl text-sm font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition">
+          &#9989; Approve Campaign Pack
+        </button>
+        <button type="button" onclick="respond('changes_requested')" class="w-full py-3 rounded-xl text-sm font-bold bg-slate-800 text-amber-300 border border-amber-500/40 hover:bg-slate-700 transition">
+          &#9999;&#65039; Request Change
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const TOKEN = {{ approval_token | tojson }};
+    async function respond(decision) {
+      const note = document.getElementById("client-note").value.trim() || null;
+      const res = await fetch(`/api/review/${encodeURIComponent(TOKEN)}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision, client_note: note }),
+      });
+      const data = await res.json();
+      const toast = document.getElementById("portal-toast");
+      toast.className = "rounded-lg px-4 py-3 text-sm font-medium border bg-emerald-500/15 text-emerald-200 border-emerald-500/30";
+      toast.textContent = `Thank you! Decision recorded: ${data.status}`;
+      document.getElementById("status-badge").textContent = data.status;
+    }
+  </script>
+</body>
+</html>

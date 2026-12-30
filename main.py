@@ -57,6 +57,8 @@ from camera_studio_engine import (
     generate_background_candidates,
     render_grounded_composite,
 )
+from copywriter_engine import generate_social_caption, get_or_draft_smart_offers
+from exporter_engine import MetaGraphPublisher, compile_campaign_zip
 from design_catalog import (
     FONT_MOODS,
     PALETTE_MOODS,
@@ -96,11 +98,14 @@ from schemas import (
     CameraSliders,
     CameraStudioSpec,
     CandidateGenerateRequest,
+    CaptionGenerateRequest,
     CatalogItem,
+    ClientApprovalAction,
     ClientProfileMeta,
     CutoutRefineOptions,
     DesignerLayerSwapRequest,
     DesignStudioSpec,
+    ExportPackRequest,
     ImagePrepOptions,
     NodeDiceRefreshRequest,
     PhotographyProductionSpec,
@@ -2427,6 +2432,294 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             "report_path": str(report_path),
             "client": state_store.get_client(client_id),
         }
+
+    # ------------------------------------------------------------------
+    # Sprint 9: Smart Captions, UTF-8 ZIP Export & Delivery Routing
+    # ------------------------------------------------------------------
+
+    @app.get("/export-studio/{client_id}", response_class=HTMLResponse)
+    async def export_studio_page(request: Request, client_id: str) -> HTMLResponse:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        slots = state_store.list_content_calendar(client_id)
+        meta = _load_client_meta_dict(client_id)
+        first_city = slots[0]["target_city"] if slots else (meta.get("target_market") or {}).get("city", "India")
+        smart_offers = get_or_draft_smart_offers(
+            client_id=client_id, client_meta=meta, resolved_city=first_city
+        )
+        captions_map = state_store.list_slot_captions(client_id)
+        exports = state_store.list_client_export_packs(client_id)
+        return templates.TemplateResponse(
+            request=request,
+            name="export_studio.html",
+            context={
+                "client": client,
+                "slots_json": json.dumps(slots),
+                "captions_json": json.dumps(captions_map),
+                "smart_offers": smart_offers.model_dump(),
+                "exports": exports,
+            },
+        )
+
+    @app.get("/api/export/{client_id}/smart-offers")
+    async def export_smart_offers_api(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        meta = _load_client_meta_dict(client_id)
+        slots = state_store.list_content_calendar(client_id)
+        resolved_city = slots[0]["target_city"] if slots else (meta.get("target_market") or {}).get("city", "India")
+        return get_or_draft_smart_offers(
+            client_id=client_id, client_meta=meta, resolved_city=resolved_city
+        ).model_dump()
+
+    @app.post("/api/export/{client_id}/slots/{slot_id}/generate-caption")
+    async def export_generate_caption(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            req = CaptionGenerateRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        meta = _load_client_meta_dict(client_id)
+        slot = state_store.get_calendar_slot(client_id, slot_id)
+        drec = state_store.get_design_spec(client_id, slot_id)
+        planning = state_store.get_planning_spec(client_id, slot_id)
+
+        show_headline = True
+        headline_text = ""
+        offer_text = ""
+        if drec is not None:
+            ds = drec["spec"]
+            show_headline = bool((ds.get("layer_toggles") or {}).get("show_headline", True))
+            headline_text = ds.get("headline_text", "")
+            offer_text = ds.get("offer_badge_text", "")
+        elif planning is not None:
+            headline_text = planning["plan"].get("product_name", "")
+
+        product_name = (
+            planning["plan"].get("product_name", "Signature Collection")
+            if planning
+            else (meta.get("product_types") or ["Signature Collection"])[0]
+        )
+
+        resp = generate_social_caption(
+            slot_id=slot_id,
+            client_meta=meta,
+            language_tone=req.language_tone,
+            include_emojis=req.include_emojis,
+            target_city_override=req.target_city_override,
+            slot_target_city=(slot or {}).get("target_city"),
+            product_name=product_name,
+            headline_text=headline_text,
+            offer_text=offer_text,
+            show_headline_on_poster=show_headline,
+        )
+
+        state_store.upsert_slot_caption(
+            client_id=client_id,
+            slot_id=slot_id,
+            language_tone=resp.language_tone,
+            include_emojis=resp.include_emojis,
+            resolved_city=resp.resolved_city,
+            hidden_headline_preserved=resp.hidden_headline_preserved,
+            full_text=resp.full_text,
+        )
+        return resp.model_dump()
+
+    @app.post("/api/export/{client_id}/slots/{slot_id}/save-caption")
+    async def export_save_caption(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        body = await request.json()
+        full_text = str(body.get("full_text") or "").strip()
+        if not full_text:
+            raise HTTPException(status_code=422, detail="Caption text cannot be empty")
+        existing = state_store.get_slot_caption(client_id, slot_id)
+        saved = state_store.upsert_slot_caption(
+            client_id=client_id,
+            slot_id=slot_id,
+            language_tone=(existing or {}).get("language_tone", "english"),
+            include_emojis=(existing or {}).get("include_emojis", True),
+            resolved_city=(existing or {}).get("resolved_city", "India"),
+            hidden_headline_preserved=(existing or {}).get("hidden_headline_preserved", False),
+            full_text=full_text,
+        )
+        return {"status": "saved", "caption": saved}
+
+    @app.post("/api/export/{client_id}/compile")
+    async def export_compile_pack(client_id: str, request: Request) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            req = ExportPackRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        all_slots = state_store.list_content_calendar(client_id)
+        target_ids = [str(s) for s in req.slot_ids] if req.slot_ids else [s["slot_id"] for s in all_slots]
+
+        # Enforce Uniqueness Gate check: block export if any targeted slot has unresolved RED
+        for sid in target_ids:
+            latest = state_store.get_latest_uniqueness_scan(client_id, sid)
+            if latest and (latest["zone"] == "RED" or latest["delivery_blocked"]):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot export blocked RED slot {sid} ({latest['overall_similarity_pct']}% similarity)",
+                )
+
+        meta = _load_client_meta_dict(client_id)
+        captions_map = state_store.list_slot_captions(client_id)
+        bundles: list[dict[str, Any]] = []
+        resolved_city = (meta.get("target_market") or {}).get("city", "India")
+
+        for sid in target_ids:
+            slot = state_store.get_calendar_slot(client_id, sid)
+            if slot and slot.get("target_city"):
+                resolved_city = slot["target_city"]
+
+            # Gather renders from badge studio -> design studio
+            renders: dict[str, str] = {}
+            brec = state_store.get_badge_studio_spec(client_id, sid)
+            drec = state_store.get_design_spec(client_id, sid)
+            if brec and brec.get("renders"):
+                renders = dict(brec["renders"])
+            elif drec and drec.get("renders"):
+                renders = dict(drec["renders"])
+
+            # Ensure caption exists (HITL override > saved caption > auto-generated)
+            caption_text = req.approved_captions.get(sid)
+            if not caption_text and sid in captions_map:
+                caption_text = captions_map[sid]["full_text"]
+            if not caption_text:
+                show_h = bool(((drec or {}).get("spec") or {}).get("layer_toggles", {}).get("show_headline", True))
+                head_t = (((drec or {}).get("spec") or {}).get("headline_text") or "")
+                gen_c = generate_social_caption(
+                    slot_id=sid,
+                    client_meta=meta,
+                    slot_target_city=(slot or {}).get("target_city"),
+                    headline_text=head_t,
+                    show_headline_on_poster=show_h,
+                )
+                caption_text = gen_c.full_text
+
+            bundles.append({"slot_id": sid, "renders": renders, "caption_text": caption_text})
+
+        result = compile_campaign_zip(
+            client_id=client_id,
+            folder_name=client["folder_name"],
+            exports_root=studio_config.exports_dir,
+            slot_bundles=bundles,
+            include_1x1=req.include_1x1,
+            delivery_mode=req.delivery_mode,
+            target_city=resolved_city,
+        )
+
+        pub_log: dict[str, Any] = {}
+        if req.delivery_mode == "direct_auto_publish":
+            publisher = MetaGraphPublisher()
+            _st, pub_log = publisher.schedule_or_publish_pack(
+                client_id=client_id,
+                export_id=result.export_id,
+                slot_payloads=[{"slot_id": b["slot_id"]} for b in bundles],
+            )
+
+        state_store.create_export_pack(
+            export_id=result.export_id,
+            client_id=client_id,
+            zip_path=result.zip_path,
+            included_files=result.included_files,
+            utf8_verified=result.utf8_verified,
+            delivery_mode=result.delivery_mode,
+            approval_token=result.approval_token,
+            approval_status="PENDING_CLIENT_REVIEW" if result.approval_token else None,
+            auto_publish_status=result.auto_publish_status,
+            auto_publish_log=pub_log,
+        )
+        state_store.transition_client_status(client_id, "EXPORTED")
+
+        out = result.model_dump()
+        out["download_url"] = f"/api/export/{client_id}/download/{result.export_id}"
+        return out
+
+    @app.get("/api/export/{client_id}/download/{export_id}")
+    async def export_download_zip(client_id: str, export_id: str) -> FileResponse:
+        pack = state_store.get_export_pack(export_id)
+        if pack is None or pack["client_id"] != client_id:
+            raise HTTPException(status_code=404, detail="Export pack not found")
+        zp = Path(pack["zip_path"])
+        if not zp.exists():
+            raise HTTPException(status_code=404, detail="ZIP archive file missing on disk")
+        return FileResponse(path=str(zp), filename=zp.name, media_type="application/zip")
+
+    @app.get("/api/review/{approval_token}")
+    async def review_portal_data(approval_token: str) -> dict[str, Any]:
+        pack = state_store.get_export_pack_by_token(approval_token)
+        if pack is None:
+            raise HTTPException(status_code=404, detail="Invalid or expired approval token")
+        client = state_store.get_client(pack["client_id"])
+        captions = state_store.list_slot_captions(pack["client_id"])
+        return {
+            "export_id": pack["export_id"],
+            "client_name": (client or {}).get("business_name") or pack["client_id"],
+            "primary_hex": (client or {}).get("primary_hex") or "#1E3A8A",
+            "approval_status": pack["approval_status"],
+            "client_note": pack["client_note"],
+            "captions": captions,
+        }
+
+    @app.post("/api/review/{approval_token}/respond")
+    async def review_portal_respond(approval_token: str, request: Request) -> dict[str, Any]:
+        pack = state_store.get_export_pack_by_token(approval_token)
+        if pack is None:
+            raise HTTPException(status_code=404, detail="Invalid or expired approval token")
+        try:
+            body = await request.json()
+            action = ClientApprovalAction.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        updated = state_store.update_export_approval(
+            approval_token=approval_token,
+            decision=action.decision,
+            client_note=action.client_note,
+        )
+        return {
+            "status": updated["approval_status"] if updated else "UNKNOWN",
+            "client_note": updated["client_note"] if updated else None,
+        }
+
+    @app.get("/review/{approval_token}", response_class=HTMLResponse)
+    async def review_portal_page(request: Request, approval_token: str) -> HTMLResponse:
+        pack = state_store.get_export_pack_by_token(approval_token)
+        if pack is None:
+            raise HTTPException(status_code=404, detail="Invalid or expired approval token")
+        client = state_store.get_client(pack["client_id"])
+        captions = state_store.list_slot_captions(pack["client_id"])
+        return templates.TemplateResponse(
+            request=request,
+            name="client_approval.html",
+            context={
+                "approval_token": approval_token,
+                "pack": pack,
+                "client": client,
+                "captions": captions,
+            },
+        )
 
     return app
 

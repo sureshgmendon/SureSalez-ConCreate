@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}Export & Delivery Studio — {{ client.business_name or client.client_id }}{% endblock %}
+
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-4 mb-5">
+  <div>
+    <div class="flex items-center gap-3">
+      <a href="/" class="text-xs text-slate-400 hover:text-amber-300 transition">&larr; Dashboard</a>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+        {{ client.status }}
+      </span>
+    </div>
+    <h2 class="text-2xl font-bold text-white mt-1.5">
+      Stage 6 Export &amp; Delivery Studio &middot; {{ client.business_name or client.client_id }}
+    </h2>
+  </div>
+</div>
+
+{% if smart_offers.used_fallback %}
+<div class="mb-5 bg-amber-500/10 border border-amber-500/30 rounded-xl p-4">
+  <h3 class="text-xs font-bold uppercase tracking-wider text-amber-300 mb-2">Smart Offer Fallback (3 Auto-Drafted Offers)</h3>
+  <div class="flex flex-wrap gap-2">
+    {% for offer in smart_offers.offers %}
+      <span class="text-xs px-3 py-1.5 rounded-lg bg-slate-900 border border-amber-500/30 text-amber-100">{{ offer }}</span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<div id="export-toast" class="hidden mb-4 rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Caption Studio -->
+  <section class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h3 class="text-sm font-semibold text-white">Multi-Language Caption Studio</h3>
+      <span id="city-badge" class="text-[11px] px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">City Locked</span>
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+      <select id="cap-slot" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white font-mono"></select>
+      <select id="cap-tone" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white">
+        <option value="english">English</option>
+        <option value="hinglish">Hinglish</option>
+        <option value="marathi_english">Marathi-English (देवनागरी)</option>
+      </select>
+      <label class="inline-flex items-center gap-2 text-xs text-slate-200 px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+        <input type="checkbox" id="cap-emojis" checked class="accent-amber-500" />
+        <span>Include Emojis</span>
+      </label>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <button type="button" onclick="generateCaption()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-500 text-white hover:bg-indigo-400 transition">
+        [ Generate Caption ]
+      </button>
+      <span id="hidden-headline-badge" class="hidden text-[11px] px-2.5 py-1 rounded bg-amber-500/20 text-amber-200">Hidden Headline Preserved</span>
+    </div>
+
+    <textarea id="cap-text" rows="6" class="w-full rounded-lg bg-slate-950 border border-slate-700 p-3 text-xs text-white leading-relaxed" placeholder="Generated UTF-8 caption & localized hashtags will appear here..."></textarea>
+    <div class="flex justify-end">
+      <button type="button" onclick="saveCaption()" class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700">
+        Save Caption Edits
+      </button>
+    </div>
+  </section>
+
+  <!-- Multi-Aspect Export & Delivery Routing -->
+  <aside class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+    <h3 class="text-sm font-semibold text-white">Multi-Aspect ZIP &amp; Post-Export Routing</h3>
+    <div class="space-y-1.5 text-xs">
+      <label class="flex items-center gap-2 p-2 rounded bg-slate-950 border border-slate-800"><input type="checkbox" checked disabled class="accent-amber-500" /><span>4:5 Feed (1080&times;1350 Primary)</span></label>
+      <label class="flex items-center gap-2 p-2 rounded bg-slate-950 border border-slate-800"><input type="checkbox" checked disabled class="accent-amber-500" /><span>9:16 Story / WhatsApp Status (1080&times;1920)</span></label>
+      <label class="flex items-center gap-2 p-2 rounded bg-slate-950 border border-slate-800 cursor-pointer"><input type="checkbox" id="exp-1x1" checked class="accent-amber-500" /><span>1:1 Square (1080&times;1080 Optional)</span></label>
+    </div>
+
+    <div class="pt-3 border-t border-slate-800 space-y-2 text-xs">
+      <div class="text-[11px] uppercase tracking-wider text-amber-400 font-semibold">Delivery Mode</div>
+      <label class="flex items-start gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+        <input type="radio" name="delivery_mode" value="approval_portal" checked class="mt-0.5 accent-amber-500" />
+        <div><div class="font-semibold text-white">(A) White-Labeled Client Approval Portal</div><div class="text-slate-400 text-[10px]">Shareable mobile review link with Approve / Request Change.</div></div>
+      </label>
+      <label class="flex items-start gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+        <input type="radio" name="delivery_mode" value="direct_auto_publish" class="mt-0.5 accent-amber-500" />
+        <div><div class="font-semibold text-white">(B) Direct Auto-Publish (Instagram &amp; Facebook)</div><div class="text-slate-400 text-[10px]">Meta Graph API router (dry-run queue when tokens unset).</div></div>
+      </label>
+      <label class="flex items-start gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+        <input type="radio" name="delivery_mode" value="zip_only" class="mt-0.5 accent-amber-500" />
+        <div><div class="font-semibold text-white">(C) Ready-to-Send ZIP Pack Only</div><div class="text-slate-400 text-[10px]">UTF-8 verified archive inside <code>04_Exports/</code>.</div></div>
+      </label>
+    </div>
+
+    <button type="button" onclick="compilePack()" class="w-full py-3 rounded-lg text-sm font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+      [ Compile &amp; Export Campaign Pack ]
+    </button>
+
+    <div id="export-result" class="hidden rounded-lg p-3 bg-emerald-500/15 border border-emerald-500/30 text-xs space-y-1.5"></div>
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CLIENT_ID = {{ client.client_id | tojson }};
+const SLOTS = {{ slots_json | safe }};
+const CAPTIONS = {{ captions_json | safe }};
+
+function toast(msg, ok = true) {
+  const el = document.getElementById("export-toast");
+  el.textContent = msg;
+  el.className = "mb-4 rounded-lg px-4 py-3 text-sm font-medium border " + (
+    ok ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+       : "bg-rose-500/15 text-rose-200 border-rose-500/30"
+  );
+}
+
+const slotSel = document.getElementById("cap-slot");
+slotSel.innerHTML = SLOTS.length
+  ? SLOTS.map((s) => `<option value="${s.slot_id}">${s.scheduled_date} (${s.post_type})</option>`).join("")
+  : `<option value="slot_1">slot_1</option>`;
+
+async function generateCaption() {
+  const sid = slotSel.value;
+  const res = await fetch(`/api/export/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(sid)}/generate-caption`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      slot_id: sid,
+      language_tone: document.getElementById("cap-tone").value,
+      include_emojis: document.getElementById("cap-emojis").checked,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Failed: ${JSON.stringify(data.detail)}`, false);
+  document.getElementById("cap-text").value = data.full_text;
+  document.getElementById("city-badge").textContent = `City Locked: ${data.resolved_city}`;
+  document.getElementById("hidden-headline-badge").classList.toggle("hidden", !data.hidden_headline_preserved);
+  toast(`Generated ${data.language_tone} caption for ${data.resolved_city}.`, true);
+}
+
+async function saveCaption() {
+  const sid = slotSel.value;
+  const res = await fetch(`/api/export/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(sid)}/save-caption`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ full_text: document.getElementById("cap-text").value }),
+  });
+  if (!res.ok) return toast("Failed to save caption.", false);
+  toast("Caption saved.", true);
+}
+
+async function compilePack() {
+  const mode = document.querySelector('input[name="delivery_mode"]:checked').value;
+  const res = await fetch(`/api/export/${encodeURIComponent(CLIENT_ID)}/compile`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      include_1x1: document.getElementById("exp-1x1").checked,
+      delivery_mode: mode,
+      approved_captions: {},
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Export blocked: ${JSON.stringify(data.detail)}`, false);
+  const box = document.getElementById("export-result");
+  box.classList.remove("hidden");
+  let html = `<div class="font-bold text-emerald-300">Export Complete (UTF-8 Verified: ${data.utf8_verified})</div>`;
+  html += `<a href="${data.download_url}" class="inline-block underline text-amber-300 font-semibold">[ Download ZIP Pack ]</a>`;
+  if (data.approval_portal_url) {
+    html += `<div>Client Portal: <a href="${data.approval_portal_url}" class="underline text-cyan-300">${data.approval_portal_url}</a></div>`;
+  }
+  if (data.auto_publish_status) {
+    html += `<div>Auto-Publish Status: <code class="text-white">${data.auto_publish_status}</code></div>`;
+  }
+  box.innerHTML = html;
+  toast("Campaign ZIP compiled & routed cleanly!", true);
+}
+</script>
+{% endblock %}
