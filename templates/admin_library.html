@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}144-Post Annual Library & Admin Bank — SureSalez ConCreate{% endblock %}
+
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+  <div>
+    <h2 class="text-2xl font-bold text-white">144-Post Annual Library &amp; Expandable Admin Bank</h2>
+    <p class="text-sm text-slate-400 mt-1">8 Core Categories &times; 18 Unique Creative Angles = 144 Non-Repeating Annual Blueprints</p>
+  </div>
+  <div class="flex items-center gap-3">
+    <div class="bg-slate-900 border border-amber-500/40 rounded-xl px-4 py-2 text-right">
+      <div class="text-[10px] uppercase tracking-wider text-amber-300 font-semibold">Live Combinatorial Capacity</div>
+      <div class="text-xl font-black text-white font-mono" id="cap-total">{{ "{:,}".format(capacity.total_unique_configurations) }}+</div>
+    </div>
+    <div class="bg-slate-900 border border-slate-800 rounded-xl px-4 py-2 text-right">
+      <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Global Visual Vault</div>
+      <div class="text-xl font-black text-emerald-400 font-mono">{{ global_vault_count }}</div>
+    </div>
+  </div>
+</div>
+
+<!-- Expandable Admin Asset Bank Form -->
+<section class="bg-slate-900 border border-slate-800 rounded-xl p-5 mb-6">
+  <h3 class="text-sm font-semibold text-amber-400 uppercase tracking-wider mb-3">Expandable Admin Asset Bank</h3>
+  <form id="bank-form" class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+    <div>
+      <label class="block text-xs text-slate-400 mb-1">Asset Type</label>
+      <select name="asset_type" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white">
+        <option value="palette">Palette</option>
+        <option value="texture_overlay">Texture Overlay</option>
+        <option value="border_geometry">Border Geometry</option>
+        <option value="layout_frame">Layout Frame</option>
+      </select>
+    </div>
+    <div>
+      <label class="block text-xs text-slate-400 mb-1">Asset Name</label>
+      <input name="name" required placeholder="Kanjivaram Gold Sheen" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white" />
+    </div>
+    <div>
+      <label class="block text-xs text-slate-400 mb-1">Category Tag</label>
+      <input name="category_tag" required placeholder="festive" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white" />
+    </div>
+    <button type="submit" class="py-2 px-4 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+      + Add to Admin Bank
+    </button>
+  </form>
+  <div id="bank-feedback" class="hidden mt-3 text-xs"></div>
+</section>
+
+<!-- 144 Blueprint Browser -->
+<section class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <h3 class="text-sm font-semibold text-white">All {{ blueprints | length }} Post Blueprints</h3>
+    <select id="cat-filter" onchange="filterBlueprints()" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white">
+      <option value="all">All 8 Categories</option>
+      <option value="product_spotlight">Product Spotlight</option>
+      <option value="new_arrival">New Arrival</option>
+      <option value="sale_offer_combo">Sale / Offer / Combo</option>
+      <option value="festival_greeting">Festival Greeting</option>
+      <option value="event_milestone">Event &amp; Milestone</option>
+      <option value="customer_love">Customer Love</option>
+      <option value="quick_tip">Quick Tip</option>
+      <option value="store_visit_booking">Store Visit / Booking</option>
+    </select>
+  </div>
+  <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[560px] overflow-y-auto pr-1" id="bp-grid">
+    {% for bp in blueprints %}
+    <div class="bp-card rounded-lg border border-slate-800 bg-slate-950 p-3" data-cat="{{ bp.post_type }}">
+      <div class="flex items-center justify-between text-[11px] font-mono mb-1">
+        <span class="text-amber-300 font-bold">{{ bp.blueprint_id }}</span>
+        <span class="text-slate-400">{{ bp.post_type }}</span>
+      </div>
+      <div class="text-xs font-semibold text-white">{{ bp.angle_title }}</div>
+      <div class="text-[11px] text-slate-400 mt-0.5">{{ bp.creative_hook }}</div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function filterBlueprints() {
+  const cat = document.getElementById("cat-filter").value;
+  document.querySelectorAll(".bp-card").forEach((c) => {
+    c.style.display = (cat === "all" || c.dataset.cat === cat) ? "" : "none";
+  });
+}
+
+document.getElementById("bank-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const payload = {
+    asset_type: fd.get("asset_type"),
+    name: fd.get("name"),
+    category_tag: fd.get("category_tag"),
+    config_json: {},
+  };
+  const res = await fetch("/api/admin/bank", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  const fb = document.getElementById("bank-feedback");
+  fb.classList.remove("hidden");
+  if (!res.ok) {
+    fb.className = "mt-3 text-xs text-rose-300";
+    fb.textContent = "Error: " + JSON.stringify(data.detail);
+    return;
+  }
+  document.getElementById("cap-total").textContent = data.capacity.total_unique_configurations.toLocaleString() + "+";
+  fb.className = "mt-3 text-xs text-emerald-300";
+  fb.textContent = `Added ${data.asset.name} (${data.asset.asset_type}). Capacity updated!`;
+  e.target.reset();
+});
+</script>
+{% endblock %}

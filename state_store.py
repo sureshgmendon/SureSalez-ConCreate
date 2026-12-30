@@ -232,6 +232,55 @@ class StateStore:
                         created_at TEXT NOT NULL,
                         FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
                     );
+
+                    CREATE TABLE IF NOT EXISTS global_visual_vault (
+                        vault_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        slot_id TEXT NOT NULL,
+                        target_city TEXT NOT NULL DEFAULT '',
+                        post_type TEXT NOT NULL DEFAULT '',
+                        blueprint_id TEXT NOT NULL DEFAULT '',
+                        poster_path TEXT NOT NULL,
+                        vectors_json TEXT NOT NULL,
+                        layout_id TEXT NOT NULL DEFAULT '',
+                        palette_key TEXT NOT NULL DEFAULT '',
+                        lighting_style_id INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS uniqueness_scans (
+                        scan_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        slot_id TEXT NOT NULL,
+                        overall_similarity_pct REAL NOT NULL,
+                        zone TEXT NOT NULL,
+                        colliding_layer TEXT,
+                        matched_client_id TEXT,
+                        layer_scores_json TEXT NOT NULL,
+                        auto_rebuild_attempts INTEGER NOT NULL DEFAULT 0,
+                        human_designer_alert INTEGER NOT NULL DEFAULT 0,
+                        delivery_blocked INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS admin_asset_bank (
+                        asset_id TEXT PRIMARY KEY,
+                        asset_type TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        category_tag TEXT NOT NULL,
+                        config_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS client_blueprint_assignments (
+                        client_id TEXT NOT NULL,
+                        slot_id TEXT NOT NULL,
+                        blueprint_id TEXT NOT NULL,
+                        post_type TEXT NOT NULL,
+                        angle_title TEXT NOT NULL,
+                        assigned_at TEXT NOT NULL,
+                        PRIMARY KEY (client_id, slot_id)
+                    );
                     """
                 )
                 conn.commit()
@@ -431,6 +480,7 @@ class StateStore:
             "READY_FOR_DESIGN_STUDIO",
             "READY_FOR_BADGE_STUDIO",
             "READY_FOR_UNIQUENESS_GATE",
+            "READY_FOR_EXPORT",
         ):
             new_status = "VERIFIED" if (schema_valid and photo_count > 0) else "ACTIVE_PARTIAL"
         else:
@@ -576,6 +626,7 @@ class StateStore:
             "READY_FOR_DESIGN_STUDIO",
             "READY_FOR_BADGE_STUDIO",
             "READY_FOR_UNIQUENESS_GATE",
+            "READY_FOR_EXPORT",
         }
         if status not in allowed:
             raise ValueError(f"Unsupported status {status!r}; expected one of {allowed}")
@@ -1416,6 +1467,250 @@ class StateStore:
                     (client_id, str(slot_id), snapshot_id),
                 ).fetchone()
                 return self._decode_snapshot_row(row) if row else None
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Sprint 8: Global Visual Vault, Scans, Admin Bank & 144 Assignments
+    # ------------------------------------------------------------------
+
+    def add_vault_entry(
+        self,
+        *,
+        vault_id: str,
+        client_id: str,
+        slot_id: str | int,
+        target_city: str,
+        post_type: str,
+        blueprint_id: str,
+        poster_path: str,
+        vectors: dict[str, list[float]],
+        layout_id: str,
+        palette_key: str,
+        lighting_style_id: int,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO global_visual_vault (
+                        vault_id, client_id, slot_id, target_city, post_type, blueprint_id,
+                        poster_path, vectors_json, layout_id, palette_key, lighting_style_id, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        vault_id,
+                        client_id,
+                        str(slot_id),
+                        target_city,
+                        post_type,
+                        blueprint_id,
+                        poster_path,
+                        json.dumps(vectors),
+                        layout_id,
+                        palette_key,
+                        int(lighting_style_id),
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM global_visual_vault WHERE vault_id = ?", (vault_id,)
+                ).fetchone()
+                d = dict(row)
+                d["vectors"] = json.loads(d.pop("vectors_json"))
+                return d
+            finally:
+                conn.close()
+
+    def list_vault_entries(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM global_visual_vault ORDER BY created_at ASC"
+                ).fetchall()
+                out = []
+                for r in rows:
+                    d = dict(r)
+                    d["vectors"] = json.loads(d.pop("vectors_json"))
+                    out.append(d)
+                return out
+            finally:
+                conn.close()
+
+    def record_uniqueness_scan(
+        self,
+        *,
+        scan_id: str,
+        client_id: str,
+        slot_id: str | int,
+        overall_similarity_pct: float,
+        zone: str,
+        colliding_layer: Optional[str],
+        matched_client_id: Optional[str],
+        layer_scores: dict[str, float],
+        auto_rebuild_attempts: int,
+        human_designer_alert: bool,
+        delivery_blocked: bool,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO uniqueness_scans (
+                        scan_id, client_id, slot_id, overall_similarity_pct, zone,
+                        colliding_layer, matched_client_id, layer_scores_json,
+                        auto_rebuild_attempts, human_designer_alert, delivery_blocked, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        scan_id,
+                        client_id,
+                        str(slot_id),
+                        float(overall_similarity_pct),
+                        zone,
+                        colliding_layer,
+                        matched_client_id,
+                        json.dumps(layer_scores),
+                        int(auto_rebuild_attempts),
+                        1 if human_designer_alert else 0,
+                        1 if delivery_blocked else 0,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM uniqueness_scans WHERE scan_id = ?", (scan_id,)
+                ).fetchone()
+                return self._decode_scan_row(row)
+            finally:
+                conn.close()
+
+    def _decode_scan_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["layer_scores"] = json.loads(d.pop("layer_scores_json"))
+        d["human_designer_alert"] = bool(d["human_designer_alert"])
+        d["delivery_blocked"] = bool(d["delivery_blocked"])
+        return d
+
+    def get_latest_uniqueness_scan(
+        self, client_id: str, slot_id: str | int
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT * FROM uniqueness_scans
+                    WHERE client_id = ? AND slot_id = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT 1
+                    """,
+                    (client_id, str(slot_id)),
+                ).fetchone()
+                return self._decode_scan_row(row) if row else None
+            finally:
+                conn.close()
+
+    def list_client_uniqueness_scans(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM uniqueness_scans WHERE client_id = ? ORDER BY created_at DESC",
+                    (client_id,),
+                ).fetchall()
+                return [self._decode_scan_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    def add_admin_bank_asset(
+        self,
+        *,
+        asset_id: str,
+        asset_type: str,
+        name: str,
+        category_tag: str,
+        config_json: dict[str, Any],
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO admin_asset_bank (asset_id, asset_type, name, category_tag, config_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (asset_id, asset_type, name, category_tag, json.dumps(config_json), now),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM admin_asset_bank WHERE asset_id = ?", (asset_id,)
+                ).fetchone()
+                d = dict(row)
+                d["config_json"] = json.loads(d["config_json"])
+                return d
+            finally:
+                conn.close()
+
+    def list_admin_bank_assets(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM admin_asset_bank ORDER BY created_at DESC"
+                ).fetchall()
+                out = []
+                for r in rows:
+                    d = dict(r)
+                    d["config_json"] = json.loads(d["config_json"])
+                    out.append(d)
+                return out
+            finally:
+                conn.close()
+
+    def save_blueprint_assignments(
+        self, client_id: str, assignments: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "DELETE FROM client_blueprint_assignments WHERE client_id = ?",
+                    (client_id,),
+                )
+                for a in assignments:
+                    conn.execute(
+                        """
+                        INSERT INTO client_blueprint_assignments (
+                            client_id, slot_id, blueprint_id, post_type, angle_title, assigned_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            client_id,
+                            str(a["slot_id"]),
+                            a["blueprint_id"],
+                            a["post_type"],
+                            a["angle_title"],
+                            now,
+                        ),
+                    )
+                conn.commit()
+                rows = conn.execute(
+                    "SELECT * FROM client_blueprint_assignments WHERE client_id = ? ORDER BY slot_id ASC",
+                    (client_id,),
+                ).fetchall()
+                return [dict(r) for r in rows]
             finally:
                 conn.close()
 

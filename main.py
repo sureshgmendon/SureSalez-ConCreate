@@ -15,6 +15,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
+from annual_library import (
+    ANNUAL_LIBRARY_144,
+    assign_144_blueprints_to_calendar,
+    compute_combinatorial_capacity,
+)
 from badge_catalog import BADGE_BY_ID, get_badge_catalog_payload
 from badge_studio_engine import (
     default_canvas_layers,
@@ -81,7 +86,9 @@ from scene_presets_catalog import (
     get_presets_catalog_payload,
 )
 from schemas import (
+    AdminBankAssetCreate,
     AutofillSlotRequest,
+    AutoRebuildRequest,
     BadgeMicroStyle,
     BadgeStudioSpec,
     BrandColors,
@@ -92,6 +99,7 @@ from schemas import (
     CatalogItem,
     ClientProfileMeta,
     CutoutRefineOptions,
+    DesignerLayerSwapRequest,
     DesignStudioSpec,
     ImagePrepOptions,
     NodeDiceRefreshRequest,
@@ -102,6 +110,11 @@ from schemas import (
     SUB_WIZARD_REQUIRED_KEYS,
     TargetAudience,
     TargetMarket,
+)
+from uniqueness_gate import (
+    auto_rebuild_until_unique,
+    commit_to_global_vault,
+    scan_poster_against_global_vault,
 )
 from state_store import StateStore
 from watcher import IncomingWatcher, IngestionService
@@ -2133,6 +2146,285 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             "status": "READY_FOR_UNIQUENESS_GATE",
             "client_id": client_id,
             "spec_path": str(spec_path),
+            "client": state_store.get_client(client_id),
+        }
+
+    # ------------------------------------------------------------------
+    # Sprint 8: 144-Post Annual Library, Admin Bank & Global Uniqueness Gate
+    # ------------------------------------------------------------------
+
+    def _get_latest_slot_poster(client_id: str, slot_id: str) -> Optional[Path]:
+        bspec = state_store.get_badge_studio_spec(client_id, slot_id)
+        if bspec and bspec.get("renders", {}).get("4:5"):
+            p = Path(bspec["renders"]["4:5"])
+            if p.exists():
+                return p
+        dspec = state_store.get_design_spec(client_id, slot_id)
+        if dspec and dspec.get("renders", {}).get("4:5"):
+            p = Path(dspec["renders"]["4:5"])
+            if p.exists():
+                return p
+        cspec = state_store.get_camera_studio_spec(client_id, slot_id)
+        if cspec and cspec.get("committed_path"):
+            p = Path(cspec["committed_path"])
+            if p.exists():
+                return p
+        return _find_product_cutout_or_shot(client_id, slot_id)
+
+    def _rerender_with_design_variation(
+        client_id: str, slot_id: str, attempt: int, target_layer: Optional[str] = None
+    ) -> Path:
+        client = state_store.get_client(client_id)
+        assert client is not None
+        drec = _init_or_get_design_spec(client_id, slot_id)
+        dspec = DesignStudioSpec.model_validate(drec["spec"])
+
+        if target_layer in (None, "typographic_grid_layout"):
+            dspec.layout_id = UNIVERSAL_LAYOUTS[attempt % len(UNIVERSAL_LAYOUTS)]["id"]
+        if target_layer in (None, "color_palette_balance", "background_canvas"):
+            mood = PALETTE_MOODS[attempt % len(PALETTE_MOODS)]["mood_id"]
+            dspec.palette = generate_client_palette(
+                primary_hex=dspec.palette.brand_anchor.hex_color,
+                post_type=dspec.palette.post_type,
+                mood_id=mood,
+                is_festival_slot=dspec.palette.festival_shift_applied,
+            )
+
+        brec = _init_or_get_badge_spec(client_id, slot_id)
+        bspec = BadgeStudioSpec.model_validate(brec["spec"])
+        source_img = _find_product_cutout_or_shot(client_id, slot_id)
+        assert source_img is not None
+
+        safe_slot = _safe_slot_key(slot_id)
+        out_dir = studio_config.staging_dir / client["folder_name"] / "uniqueness_rebuilds" / f"slot_{safe_slot}"
+        prefix = f"attempt_{attempt}_{uuid.uuid4().hex[:5]}"
+        results = render_badge_studio_posters(
+            design_spec=dspec,
+            badge_spec=bspec,
+            source_image_path=source_img,
+            out_dir=out_dir,
+            file_prefix=prefix,
+            logo_dark_path=Path(client["logo_dark_path"]) if client.get("logo_dark_path") else None,
+            logo_light_path=Path(client["logo_light_path"]) if client.get("logo_light_path") else None,
+            logo_icon_path=Path(client["logo_icon_path"]) if client.get("logo_icon_path") else None,
+        )
+        stored_paths = {a: info["output_path"] for a, info in results.items()}
+        state_store.upsert_design_spec(client_id=client_id, slot_id=slot_id, spec=dspec.model_dump(), renders=stored_paths)
+        state_store.upsert_badge_studio_spec(client_id=client_id, slot_id=slot_id, spec=bspec.model_dump(), renders=stored_paths)
+        return Path(stored_paths["4:5"])
+
+    @app.get("/api/admin/library")
+    async def admin_library_api() -> dict[str, Any]:
+        custom_assets = state_store.list_admin_bank_assets()
+        capacity = compute_combinatorial_capacity(custom_assets)
+        return {
+            "blueprint_count": len(ANNUAL_LIBRARY_144),
+            "blueprints": ANNUAL_LIBRARY_144,
+            "capacity": capacity,
+            "custom_assets": custom_assets,
+            "global_vault_count": len(state_store.list_vault_entries()),
+        }
+
+    @app.post("/api/admin/bank", status_code=status.HTTP_201_CREATED)
+    async def admin_bank_add(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+            req = AdminBankAssetCreate.model_validate(body)
+        except ValidationError as exc:
+            return JSONResponse(status_code=422, content={"detail": exc.errors()})
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        asset = state_store.add_admin_bank_asset(
+            asset_id=f"bank_{uuid.uuid4().hex[:8]}",
+            asset_type=req.asset_type,
+            name=req.name,
+            category_tag=req.category_tag,
+            config_json=req.config_json,
+        )
+        capacity = compute_combinatorial_capacity(state_store.list_admin_bank_assets())
+        return JSONResponse(
+            status_code=status.HTTP_201_CREATED,
+            content={"asset": asset, "capacity": capacity},
+        )
+
+    @app.get("/admin/library", response_class=HTMLResponse)
+    async def admin_library_page(request: Request) -> HTMLResponse:
+        custom_assets = state_store.list_admin_bank_assets()
+        capacity = compute_combinatorial_capacity(custom_assets)
+        return templates.TemplateResponse(
+            request=request,
+            name="admin_library.html",
+            context={
+                "blueprints": ANNUAL_LIBRARY_144,
+                "capacity": capacity,
+                "custom_assets": custom_assets,
+                "global_vault_count": len(state_store.list_vault_entries()),
+            },
+        )
+
+    @app.post("/api/planner/{client_id}/assign-144-library")
+    async def planner_assign_144(client_id: str) -> dict[str, Any]:
+        slots = state_store.list_content_calendar(client_id)
+        if not slots:
+            raise HTTPException(status_code=400, detail="Generate a content calendar first")
+        assignments = assign_144_blueprints_to_calendar(slots)
+        saved = state_store.save_blueprint_assignments(client_id, assignments)
+        return {
+            "client_id": client_id,
+            "assigned_count": len(saved),
+            "unique_blueprint_count": len({a["blueprint_id"] for a in saved}),
+            "assignments": saved,
+        }
+
+    @app.get("/uniqueness-gate/{client_id}", response_class=HTMLResponse)
+    async def uniqueness_gate_page(request: Request, client_id: str) -> HTMLResponse:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        slots = state_store.list_content_calendar(client_id)
+        scans = {s["slot_id"]: state_store.get_latest_uniqueness_scan(client_id, s["slot_id"]) for s in slots}
+        return templates.TemplateResponse(
+            request=request,
+            name="uniqueness_gate.html",
+            context={
+                "client": client,
+                "slots_json": json.dumps(slots),
+                "scans_json": json.dumps(scans),
+                "vault_count": len(state_store.list_vault_entries()),
+            },
+        )
+
+    @app.post("/api/uniqueness/{client_id}/slots/{slot_id}/scan")
+    async def uniqueness_scan_slot(client_id: str, slot_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        poster = _get_latest_slot_poster(client_id, slot_id)
+        if poster is None or not poster.exists():
+            raise HTTPException(status_code=400, detail="No rendered poster found for this slot")
+        res = scan_poster_against_global_vault(
+            client_id=client_id,
+            slot_id=slot_id,
+            poster_path=poster,
+            state_store=state_store,
+        )
+        return res.model_dump()
+
+    @app.post("/api/uniqueness/{client_id}/slots/{slot_id}/auto-rebuild")
+    async def uniqueness_auto_rebuild(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            req = AutoRebuildRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        res = auto_rebuild_until_unique(
+            client_id=client_id,
+            slot_id=slot_id,
+            state_store=state_store,
+            rebuild_fn=lambda attempt: _rerender_with_design_variation(client_id, slot_id, attempt),
+            max_attempts=req.max_attempts,
+        )
+        return res.model_dump()
+
+    @app.post("/api/uniqueness/{client_id}/slots/{slot_id}/swap-layer")
+    async def uniqueness_swap_layer(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            req = DesignerLayerSwapRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        new_poster = _rerender_with_design_variation(
+            client_id, slot_id, attempt=int(uuid.uuid4().int % 9) + 1, target_layer=req.target_layer
+        )
+        res = scan_poster_against_global_vault(
+            client_id=client_id,
+            slot_id=slot_id,
+            poster_path=new_poster,
+            state_store=state_store,
+        )
+        return {"swapped_layer": req.target_layer, "scan": res.model_dump()}
+
+    @app.post("/api/uniqueness/{client_id}/slots/{slot_id}/commit-vault")
+    async def uniqueness_commit_vault(client_id: str, slot_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        poster = _get_latest_slot_poster(client_id, slot_id)
+        if poster is None or not poster.exists():
+            raise HTTPException(status_code=400, detail="No rendered poster found for this slot")
+
+        slot = state_store.get_calendar_slot(client_id, slot_id)
+        drec = state_store.get_design_spec(client_id, slot_id)
+        prec = state_store.get_photography_spec(client_id, slot_id)
+        try:
+            entry = commit_to_global_vault(
+                client_id=client_id,
+                slot_id=slot_id,
+                target_city=(slot or {}).get("target_city", ""),
+                post_type=(slot or {}).get("post_type", "product_spotlight"),
+                blueprint_id="LIB_001",
+                poster_path=poster,
+                layout_id=drec["spec"]["layout_id"] if drec else "",
+                palette_key=drec["spec"]["palette"]["palette_key"] if drec else "",
+                lighting_style_id=int(prec["spec"]["lighting_style_id"]) if prec else 1,
+                state_store=state_store,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return {"status": "committed_to_vault", "vault_entry": entry}
+
+    @app.post("/api/uniqueness/{client_id}/approve")
+    async def uniqueness_approve(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        scans = state_store.list_client_uniqueness_scans(client_id)
+        slots = state_store.list_content_calendar(client_id)
+        for s in slots:
+            latest = state_store.get_latest_uniqueness_scan(client_id, s["slot_id"])
+            if latest and (latest["zone"] == "RED" or latest["delivery_blocked"]):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Slot {s['slot_id']} is blocked by RED collision ({latest['overall_similarity_pct']}%)",
+                )
+        staging_dir = studio_config.staging_dir / client["folder_name"]
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        report_path = staging_dir / "stage5_uniqueness_report.json"
+        report_path.write_text(
+            json.dumps(
+                {
+                    "client_id": client_id,
+                    "folder_name": client["folder_name"],
+                    "exported_at": datetime.now().isoformat(),
+                    "scan_count": len(scans),
+                    "scans": scans,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        state_store.transition_client_status(client_id, "READY_FOR_EXPORT")
+        return {
+            "status": "READY_FOR_EXPORT",
+            "client_id": client_id,
+            "report_path": str(report_path),
             "client": state_store.get_client(client_id),
         }
 

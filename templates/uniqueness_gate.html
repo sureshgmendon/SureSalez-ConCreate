@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Global Uniqueness Gate — {{ client.business_name or client.client_id }}{% endblock %}
+
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-4 mb-5">
+  <div>
+    <div class="flex items-center gap-3">
+      <a href="/" class="text-xs text-slate-400 hover:text-amber-300 transition">&larr; Dashboard</a>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
+        {{ client.status }}
+      </span>
+      <span class="text-xs text-slate-400 font-mono">Global Vault Entries: {{ vault_count }}</span>
+    </div>
+    <h2 class="text-2xl font-bold text-white mt-1.5">
+      Master Global Uniqueness Gate &middot; {{ client.business_name or client.client_id }}
+    </h2>
+  </div>
+  <div class="flex items-center gap-2.5">
+    <select id="slot-select" onchange="loadSlot(this.value)" class="rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-mono"></select>
+    <button onclick="approveExport()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition">
+      [ Approve &amp; Mark Ready for Export ]
+    </button>
+  </div>
+</div>
+
+<div id="alert-banner" class="hidden mb-5 rounded-xl px-4 py-3 text-sm font-semibold bg-rose-600/25 text-rose-200 border border-rose-500"></div>
+<div id="gate-toast" class="hidden mb-4 rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+<!-- Traffic-Light Similarity Bar -->
+<div class="bg-slate-900 border border-slate-800 rounded-xl p-5 mb-6">
+  <div class="flex items-center justify-between mb-2">
+    <h3 class="text-sm font-semibold text-white">Cross-Client Visual Similarity Meter (Text-Agnostic CV)</h3>
+    <span id="overall-verdict" class="px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300">Not Scanned Yet</span>
+  </div>
+  <div class="relative w-full h-5 rounded-full overflow-hidden flex border border-slate-700">
+    <div class="w-[60%] bg-emerald-500/35 flex items-center justify-center text-[10px] font-bold text-emerald-200">GREEN &lt; 60% Certified Pass</div>
+    <div class="w-[20%] bg-amber-500/35 flex items-center justify-center text-[10px] font-bold text-amber-200">YELLOW 60–79%</div>
+    <div class="w-[20%] bg-rose-500/40 flex items-center justify-center text-[10px] font-bold text-rose-200">RED 80%+ Reject</div>
+    <div id="sim-marker" class="hidden absolute top-0 bottom-0 w-1 bg-white shadow-lg" style="left:0%"></div>
+  </div>
+  <p id="warning-detail" class="text-xs text-slate-400 mt-2"></p>
+</div>
+
+<!-- 5 Visual Layers Breakdown -->
+<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 mb-6" id="layer-cards"></div>
+
+<!-- Action Controls -->
+<div class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-3">
+  <div class="flex flex-wrap gap-2.5">
+    <button onclick="runScan()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition">
+      [ 🔍 Run Global Uniqueness Scan ]
+    </button>
+    <button onclick="runAutoRebuild()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-500 text-white hover:bg-indigo-400 transition">
+      [ 🤖 Hands-Free Auto-Rebuild (Max 5) ]
+    </button>
+    <button onclick="swapCollidingLayer()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+      [ 🔄 Swap Flagged Layer Only ]
+    </button>
+  </div>
+  <button id="btn-commit-vault" onclick="commitVault()" class="px-5 py-2 rounded-lg text-xs font-bold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition disabled:opacity-40 disabled:cursor-not-allowed">
+    [ ✅ Lock into Global Vault &amp; Approve for Export ]
+  </button>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CLIENT_ID = {{ client.client_id | tojson }};
+const SLOTS = {{ slots_json | safe }};
+const SCANS = {{ scans_json | safe }};
+const LAYER_LABELS = {
+  background_canvas: "Background Canvas",
+  foreground_elements: "Foreground Elements",
+  color_palette_balance: "Color Palette Balance",
+  typographic_grid_layout: "Typographic Grid Layout",
+  directional_lighting: "Directional Lighting",
+};
+
+let activeSlotId = SLOTS.length ? SLOTS[0].slot_id : "slot_1";
+let activeScan = null;
+
+function toast(msg, ok = true) {
+  const el = document.getElementById("gate-toast");
+  el.textContent = msg;
+  el.className = "mb-4 rounded-lg px-4 py-3 text-sm font-medium border " + (
+    ok ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+       : "bg-rose-500/15 text-rose-200 border-rose-500/30"
+  );
+}
+
+function renderScan(scan) {
+  activeScan = scan;
+  const verdict = document.getElementById("overall-verdict");
+  const marker = document.getElementById("sim-marker");
+  const warning = document.getElementById("warning-detail");
+  const alertBanner = document.getElementById("alert-banner");
+  const commitBtn = document.getElementById("btn-commit-vault");
+
+  if (!scan) {
+    verdict.textContent = "Not Scanned Yet";
+    verdict.className = "px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300";
+    marker.classList.add("hidden");
+    warning.textContent = "";
+    alertBanner.classList.add("hidden");
+    commitBtn.disabled = false;
+    document.getElementById("layer-cards").innerHTML = Object.entries(LAYER_LABELS).map(([k, lbl]) => `
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400">${lbl}</div>
+        <div class="text-2xl font-bold text-slate-600 mt-1">--%</div>
+      </div>
+    `).join("");
+    return;
+  }
+
+  marker.classList.remove("hidden");
+  marker.style.left = `${Math.min(99, scan.overall_similarity_pct)}%`;
+
+  const zCls = scan.zone === "GREEN"
+    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+    : (scan.zone === "YELLOW" ? "bg-amber-500/20 text-amber-300 border border-amber-500/30" : "bg-rose-500/25 text-rose-200 border border-rose-500");
+  verdict.textContent = `${scan.zone} · ${scan.overall_similarity_pct}% (${scan.verdict_label || scan.zone})`;
+  verdict.className = `px-3 py-1 rounded-full text-xs font-bold ${zCls}`;
+  warning.textContent = scan.warning_message || (scan.vault_was_empty ? "Vault was empty — Client #1 baseline automatically certified." : "All layers unique.");
+
+  if (scan.human_designer_alert) {
+    alertBanner.textContent = "HUMAN DESIGNER ALERT: Auto-rebuild cap (5 attempts) reached with persistent similarity collision. Manual layer swap required.";
+    alertBanner.classList.remove("hidden");
+  } else {
+    alertBanner.classList.add("hidden");
+  }
+
+  commitBtn.disabled = Boolean(scan.zone === "RED" || scan.delivery_blocked || scan.human_designer_alert);
+
+  document.getElementById("layer-cards").innerHTML = Object.entries(LAYER_LABELS).map(([k, lbl]) => {
+    const val = (scan.layer_scores || {})[k] ?? 0;
+    const isColliding = scan.colliding_layer === k;
+    return `<div class="rounded-xl p-4 border ${isColliding ? "bg-rose-500/15 border-rose-400" : "bg-slate-900 border-slate-800"}">
+      <div class="text-xs text-slate-300">${lbl}</div>
+      <div class="text-2xl font-bold mt-1 ${val >= 80 ? "text-rose-300" : (val >= 60 ? "text-amber-300" : "text-emerald-300")}">${val}%</div>
+      ${isColliding ? `<span class="inline-block mt-1 text-[10px] font-bold text-rose-200">COLLIDING LAYER</span>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function loadSlot(slotId) {
+  activeSlotId = slotId;
+  renderScan(SCANS[slotId] || null);
+}
+
+async function runScan() {
+  const res = await fetch(`/api/uniqueness/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/scan`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Scan failed: ${JSON.stringify(data.detail)}`, false);
+  SCANS[activeSlotId] = data;
+  renderScan(data);
+  toast(`Scan complete: ${data.zone} (${data.overall_similarity_pct}%).`, data.zone !== "RED");
+}
+
+async function runAutoRebuild() {
+  const res = await fetch(`/api/uniqueness/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/auto-rebuild`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slot_id: activeSlotId, max_attempts: 5 }),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Auto-rebuild failed: ${JSON.stringify(data.detail)}`, false);
+  SCANS[activeSlotId] = data;
+  renderScan(data);
+  toast(`Auto-rebuild finished in ${data.auto_rebuild_attempts} attempt(s): ${data.zone}.`, !data.human_designer_alert);
+}
+
+async function swapCollidingLayer() {
+  const layer = (activeScan && activeScan.colliding_layer) ? activeScan.colliding_layer : "background_canvas";
+  const res = await fetch(`/api/uniqueness/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/swap-layer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slot_id: activeSlotId, target_layer: layer }),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Layer swap failed: ${JSON.stringify(data.detail)}`, false);
+  SCANS[activeSlotId] = data.scan;
+  renderScan(data.scan);
+  toast(`Swapped ${layer} only. New similarity: ${data.scan.overall_similarity_pct}%.`, true);
+}
+
+async function commitVault() {
+  const res = await fetch(`/api/uniqueness/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/commit-vault`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Blocked: ${JSON.stringify(data.detail)}`, false);
+  toast("Locked into Global Visual Vault!", true);
+}
+
+async function approveExport() {
+  const res = await fetch(`/api/uniqueness/${encodeURIComponent(CLIENT_ID)}/approve`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Approval blocked: ${JSON.stringify(data.detail)}`, false);
+  toast(`Exported stage5_uniqueness_report.json and transitioned to ${data.status}.`, true);
+  setTimeout(() => { window.location.href = "/"; }, 800);
+}
+
+document.getElementById("slot-select").innerHTML = SLOTS.length
+  ? SLOTS.map((s) => `<option value="${s.slot_id}">${s.scheduled_date} (${s.post_type})</option>`).join("")
+  : `<option value="slot_1">slot_1</option>`;
+loadSlot(activeSlotId);
+</script>
+{% endblock %}

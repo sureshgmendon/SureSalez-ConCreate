@@ -826,3 +826,87 @@ class HistorySnapshotRecord(BaseModel):
     render_path_4x5: str
     spec_json: dict[str, Any]
     created_at: str
+
+
+# ---------------------------------------------------------------------------
+# Sprint 8: 144-Post Annual Library, Admin Bank & Global Uniqueness Gate
+# ---------------------------------------------------------------------------
+
+VisualLayerKey = Literal[
+    "background_canvas",
+    "foreground_elements",
+    "color_palette_balance",
+    "typographic_grid_layout",
+    "directional_lighting",
+]
+
+
+class AdminBankAssetCreate(BaseModel):
+    """Expandable Admin Asset Bank submission."""
+
+    model_config = STRICT_CONFIG
+
+    asset_type: Literal["palette", "texture_overlay", "border_geometry", "layout_frame"]
+    name: str
+    category_tag: str
+    config_json: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("name", "category_tag")
+    @classmethod
+    def _non_empty_bank_field(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Field must not be empty")
+        return v.strip()
+
+
+class LayerSimilarityBreakdown(BaseModel):
+    """Per-layer visual similarity scores (0.0 to 100.0%)."""
+
+    model_config = STRICT_CONFIG
+
+    background_canvas: float = Field(ge=0.0, le=100.0)
+    foreground_elements: float = Field(ge=0.0, le=100.0)
+    color_palette_balance: float = Field(ge=0.0, le=100.0)
+    typographic_grid_layout: float = Field(ge=0.0, le=100.0)
+    directional_lighting: float = Field(ge=0.0, le=100.0)
+
+
+class UniquenessScanResult(BaseModel):
+    """Traffic-light uniqueness audit result against the Global Visual Vault."""
+
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    client_id: str
+    overall_similarity_pct: float = Field(ge=0.0, le=100.0)
+    zone: Literal["GREEN", "YELLOW", "RED"]
+    verdict_label: Literal["Certified Pass", "Similarity Warning", "Auto-Reject"]
+    vault_was_empty: bool = False
+    matched_client_id: Optional[str] = None
+    matched_vault_id: Optional[str] = None
+    matched_city: Optional[str] = None
+    layer_scores: LayerSimilarityBreakdown
+    colliding_layer: Optional[VisualLayerKey] = None
+    warning_message: Optional[str] = None
+    delivery_blocked: bool = False
+    auto_rebuild_attempts: int = Field(default=0, ge=0, le=5)
+    human_designer_alert: bool = False
+
+
+class AutoRebuildRequest(BaseModel):
+    """Hands-free rebuild request strictly capped at max 5 attempts."""
+
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    max_attempts: int = Field(default=5, ge=1, le=5)
+
+
+class DesignerLayerSwapRequest(BaseModel):
+    """Designer intervention swapping only a single colliding visual layer."""
+
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    target_layer: VisualLayerKey
+    override_value: Optional[str] = None
