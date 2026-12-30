@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
+from badge_catalog import BADGE_BY_ID, get_badge_catalog_payload
+from badge_studio_engine import (
+    default_canvas_layers,
+    render_badge_studio_posters,
+    select_smart_badge_for_slot,
+    validate_badge_family_lock,
+)
 from brand_vault import build_brand_vault
 from calendar_engine import (
     generate_content_calendar,
@@ -74,6 +82,8 @@ from scene_presets_catalog import (
 )
 from schemas import (
     AutofillSlotRequest,
+    BadgeMicroStyle,
+    BadgeStudioSpec,
     BrandColors,
     CalendarGenerateRequest,
     CameraSliders,
@@ -1820,6 +1830,307 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
         state_store.transition_client_status(client_id, "READY_FOR_BADGE_STUDIO")
         return {
             "status": "READY_FOR_BADGE_STUDIO",
+            "client_id": client_id,
+            "spec_path": str(spec_path),
+            "client": state_store.get_client(client_id),
+        }
+
+    # ------------------------------------------------------------------
+    # Sprint 7: 30-Style Badge Studio, Micro-Controls & Branching History
+    # ------------------------------------------------------------------
+
+    def _init_or_get_badge_spec(client_id: str, slot_id: str) -> dict[str, Any]:
+        existing = state_store.get_badge_studio_spec(client_id, slot_id)
+        if existing is not None:
+            return existing
+        design_rec = _init_or_get_design_spec(client_id, slot_id)
+        design_spec = DesignStudioSpec.model_validate(design_rec["spec"])
+        photo_rec = state_store.get_photography_spec(client_id, slot_id)
+        product_family = photo_rec["spec"]["product_family"] if photo_rec else "jewelry_luxury"
+        post_type = design_spec.palette.post_type
+        chosen = select_smart_badge_for_slot(
+            client_id=client_id,
+            product_family=product_family,
+            post_type=post_type,
+            state_store=state_store,
+        )
+        micro = BadgeMicroStyle(
+            primary_fill_hex=design_spec.palette.offer_highlight.hex_color,
+            secondary_fill_hex=design_spec.palette.border_glow_tint.hex_color,
+        )
+        layers = default_canvas_layers(design_spec, chosen["badge_id"], micro)
+        bspec = BadgeStudioSpec(
+            slot_id=slot_id,
+            automation_mode="hands_free",
+            selected_badge_id=chosen["badge_id"],
+            badge_visible=True,
+            replaces_layout_default_badge=True,
+            badge_micro=micro,
+            layers=layers,
+            logo_locked=True,
+        )
+        return state_store.upsert_badge_studio_spec(
+            client_id=client_id, slot_id=slot_id, spec=bspec.model_dump()
+        )
+
+    @app.get("/api/badge-studio/catalog")
+    async def badge_studio_catalog_api() -> dict[str, Any]:
+        return get_badge_catalog_payload()
+
+    @app.get("/badge-studio/{client_id}", response_class=HTMLResponse)
+    async def badge_studio_page(request: Request, client_id: str) -> HTMLResponse:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        slots = state_store.list_content_calendar(client_id)
+        catalog = get_badge_catalog_payload()
+        specs_map = {s["slot_id"]: _init_or_get_badge_spec(client_id, s["slot_id"]) for s in slots}
+        return templates.TemplateResponse(
+            request=request,
+            name="badge_studio.html",
+            context={
+                "client": client,
+                "slots_json": json.dumps(slots),
+                "badge_styles_json": json.dumps(catalog["styles"]),
+                "badge_families_json": json.dumps(catalog["families"]),
+                "specs_json": json.dumps(specs_map),
+            },
+        )
+
+    @app.get("/api/badge-studio/{client_id}/slots/{slot_id}")
+    async def badge_studio_get_slot(client_id: str, slot_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        rec = _init_or_get_badge_spec(client_id, slot_id)
+        history = state_store.list_history_snapshots(client_id, slot_id)
+        return {
+            "client_id": client_id,
+            "slot_id": slot_id,
+            "spec": rec["spec"],
+            "renders": rec["renders"],
+            "history": history,
+        }
+
+    @app.post("/api/badge-studio/{client_id}/slots/{slot_id}/autofill")
+    async def badge_studio_autofill(client_id: str, slot_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        design_rec = _init_or_get_design_spec(client_id, slot_id)
+        design_spec = DesignStudioSpec.model_validate(design_rec["spec"])
+        photo_rec = state_store.get_photography_spec(client_id, slot_id)
+        product_family = photo_rec["spec"]["product_family"] if photo_rec else "jewelry_luxury"
+        chosen = select_smart_badge_for_slot(
+            client_id=client_id,
+            product_family=product_family,
+            post_type=design_spec.palette.post_type,
+            state_store=state_store,
+        )
+        micro = BadgeMicroStyle(
+            primary_fill_hex=design_spec.palette.offer_highlight.hex_color,
+            secondary_fill_hex=design_spec.palette.border_glow_tint.hex_color,
+        )
+        layers = default_canvas_layers(design_spec, chosen["badge_id"], micro)
+        bspec = BadgeStudioSpec(
+            slot_id=slot_id,
+            automation_mode="hands_free",
+            selected_badge_id=chosen["badge_id"],
+            badge_visible=True,
+            replaces_layout_default_badge=True,
+            badge_micro=micro,
+            layers=layers,
+            logo_locked=True,
+        )
+        saved = state_store.upsert_badge_studio_spec(
+            client_id=client_id, slot_id=slot_id, spec=bspec.model_dump()
+        )
+        return {"client_id": client_id, "slot_id": slot_id, "badge": chosen, "spec": saved["spec"]}
+
+    @app.post("/api/badge-studio/{client_id}/slots/{slot_id}/render")
+    async def badge_studio_render(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            badge_spec = BadgeStudioSpec.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        design_rec = _init_or_get_design_spec(client_id, slot_id)
+        design_spec = DesignStudioSpec.model_validate(design_rec["spec"])
+        photo_rec = state_store.get_photography_spec(client_id, slot_id)
+        product_family = photo_rec["spec"]["product_family"] if photo_rec else "jewelry_luxury"
+
+        try:
+            validate_badge_family_lock(
+                badge_spec.selected_badge_id,
+                product_family,
+                design_spec.palette.post_type,
+                badge_spec.automation_mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        cam_rec = state_store.get_camera_studio_spec(client_id, slot_id)
+        source_img: Optional[Path] = None
+        if cam_rec and cam_rec.get("committed_path") and Path(cam_rec["committed_path"]).exists():
+            source_img = Path(cam_rec["committed_path"])
+        if source_img is None:
+            source_img = _find_product_cutout_or_shot(client_id, slot_id)
+        if source_img is None or not source_img.exists():
+            raise HTTPException(status_code=400, detail="No source image available to render")
+
+        safe_slot = _safe_slot_key(slot_id)
+        snapshot_id = f"snap_{uuid.uuid4().hex[:8]}"
+        history_dir = studio_config.staging_dir / client["folder_name"] / "history" / f"slot_{safe_slot}"
+
+        results = render_badge_studio_posters(
+            design_spec=design_spec,
+            badge_spec=badge_spec,
+            source_image_path=source_img,
+            out_dir=history_dir,
+            file_prefix=snapshot_id,
+            logo_dark_path=Path(client["logo_dark_path"]) if client.get("logo_dark_path") else None,
+            logo_light_path=Path(client["logo_light_path"]) if client.get("logo_light_path") else None,
+            logo_icon_path=Path(client["logo_icon_path"]) if client.get("logo_icon_path") else None,
+        )
+
+        # Determine branch name if branching from a non-latest parent snapshot
+        existing_hist = state_store.list_history_snapshots(client_id, slot_id)
+        branch_name = badge_spec.branch_name
+        if badge_spec.parent_snapshot_id and existing_hist:
+            if existing_hist[-1]["snapshot_id"] != badge_spec.parent_snapshot_id:
+                branch_name = f"branch_{snapshot_id[-4:]}"
+                badge_spec.branch_name = branch_name
+
+        urls = {
+            aspect: f"/api/camera-studio/{client_id}/media/history/slot_{safe_slot}/{Path(info['output_path']).name}"
+            for aspect, info in results.items()
+        }
+        stored_paths = {aspect: info["output_path"] for aspect, info in results.items()}
+
+        label = f"{badge_spec.selected_badge_id or 'no_badge'} ({branch_name})"
+        snapshot = state_store.create_history_snapshot(
+            snapshot_id=snapshot_id,
+            parent_snapshot_id=badge_spec.parent_snapshot_id,
+            client_id=client_id,
+            slot_id=slot_id,
+            branch_name=branch_name,
+            label=label,
+            spec=badge_spec.model_dump(),
+            render_path_4x5=stored_paths.get("4:5", ""),
+            render_path_9x16=stored_paths.get("9:16"),
+            render_path_1x1=stored_paths.get("1:1"),
+        )
+
+        # Update active spec's parent_snapshot_id to this newly created snapshot
+        badge_spec.parent_snapshot_id = snapshot_id
+        state_store.upsert_badge_studio_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            spec=badge_spec.model_dump(),
+            renders=stored_paths,
+        )
+        if badge_spec.selected_badge_id and badge_spec.selected_badge_id in BADGE_BY_ID:
+            state_store.record_badge_usage(
+                client_id=client_id,
+                slot_id=slot_id,
+                badge_id=badge_spec.selected_badge_id,
+                family_id=BADGE_BY_ID[badge_spec.selected_badge_id]["family_id"],
+            )
+
+        return {
+            "client_id": client_id,
+            "slot_id": slot_id,
+            "snapshot": snapshot,
+            "urls": urls,
+            "verification": {
+                "double_badge_prevented": all(r["double_badge_prevented"] for r in results.values()),
+                "active_badge_count": max(r["active_badge_count"] for r in results.values()),
+                "badge_clear_of_product_and_logo": all(
+                    r["badge_clear_of_product_and_logo"] for r in results.values()
+                ),
+            },
+            "geometry": results,
+        }
+
+    @app.get("/api/badge-studio/{client_id}/slots/{slot_id}/history")
+    async def badge_studio_history(client_id: str, slot_id: str) -> dict[str, Any]:
+        safe_slot = _safe_slot_key(slot_id)
+        snaps = state_store.list_history_snapshots(client_id, slot_id)
+        for s in snaps:
+            s["thumbnail_url"] = (
+                f"/api/camera-studio/{client_id}/media/history/slot_{safe_slot}/{Path(s['render_path_4x5']).name}"
+                if s.get("render_path_4x5")
+                else None
+            )
+        return {"client_id": client_id, "slot_id": slot_id, "snapshots": snaps}
+
+    @app.post("/api/badge-studio/{client_id}/slots/{slot_id}/history/{snapshot_id}/restore")
+    async def badge_studio_restore_snapshot(
+        client_id: str, slot_id: str, snapshot_id: str
+    ) -> dict[str, Any]:
+        snap = state_store.get_history_snapshot(client_id, slot_id, snapshot_id)
+        if snap is None:
+            raise HTTPException(status_code=404, detail=f"Snapshot {snapshot_id!r} not found")
+        restored_spec = dict(snap["spec_json"])
+        restored_spec["parent_snapshot_id"] = snapshot_id
+        state_store.upsert_badge_studio_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            spec=restored_spec,
+        )
+        safe_slot = _safe_slot_key(slot_id)
+        preview_url = (
+            f"/api/camera-studio/{client_id}/media/history/slot_{safe_slot}/{Path(snap['render_path_4x5']).name}"
+            if snap.get("render_path_4x5")
+            else None
+        )
+        return {
+            "status": "restored",
+            "snapshot_id": snapshot_id,
+            "parent_snapshot_id": snapshot_id,
+            "branch_name": snap["branch_name"],
+            "spec": restored_spec,
+            "preview_url": preview_url,
+        }
+
+    @app.post("/api/badge-studio/{client_id}/approve")
+    async def badge_studio_approve(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        specs = state_store.list_badge_studio_specs(client_id)
+        if not specs:
+            raise HTTPException(
+                status_code=400,
+                detail="Render or save at least one badge studio spec before approving",
+            )
+        staging_dir = studio_config.staging_dir / client["folder_name"]
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        spec_path = staging_dir / "stage4_badge_studio_spec.json"
+        spec_path.write_text(
+            json.dumps(
+                {
+                    "client_id": client_id,
+                    "folder_name": client["folder_name"],
+                    "exported_at": datetime.now().isoformat(),
+                    "badge_spec_count": len(specs),
+                    "specs": specs,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        state_store.transition_client_status(client_id, "READY_FOR_UNIQUENESS_GATE")
+        return {
+            "status": "READY_FOR_UNIQUENESS_GATE",
             "client_id": client_id,
             "spec_path": str(spec_path),
             "client": state_store.get_client(client_id),

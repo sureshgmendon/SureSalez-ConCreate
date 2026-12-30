@@ -722,3 +722,107 @@ class DesignStudioSpec(BaseModel):
                     "Calligraphic script headline_font cannot be used for multi-line or long (>4 words) headlines"
                 )
         return self
+
+
+# ---------------------------------------------------------------------------
+# Sprint 7: 30-Style Badge Engine, Micro-Controls & Branching History
+# ---------------------------------------------------------------------------
+
+
+class BadgeMicroStyle(BaseModel):
+    """Canva-grade micro-level styling controls for badges and shapes."""
+
+    model_config = STRICT_CONFIG
+
+    fill_style: Literal["solid", "two_tone_gradient", "metallic_foil", "frosted_glass"] = "solid"
+    primary_fill_hex: str = "#D4AF37"
+    secondary_fill_hex: Optional[str] = "#F59E0B"
+    stroke_weight_px: int = Field(default=2, ge=0, le=12)
+    stroke_hex: str = "#FFFFFF"
+    corner_radius_px: int = Field(default=18, ge=0, le=60)
+    tilt_angle_deg: float = Field(default=0.0, ge=-45.0, le=45.0)
+    scale_factor: float = Field(default=1.0, ge=0.5, le=1.8)
+    shadow_strength: int = Field(default=45, ge=0, le=100)
+    shadow_dispersion: int = Field(default=10, ge=0, le=40)
+    outer_glow_intensity: int = Field(default=0, ge=0, le=100)
+    outer_glow_hex: str = "#F59E0B"
+    opacity: int = Field(default=95, ge=0, le=100)
+
+
+class TypographyMicroStyle(BaseModel):
+    """Canva-grade micro-level typography controls."""
+
+    model_config = STRICT_CONFIG
+
+    letter_spacing_px: float = Field(default=0.0, ge=-4.0, le=16.0)
+    line_height_ratio: float = Field(default=1.2, ge=0.9, le=2.2)
+    curved_arc_deg: float = Field(default=0.0, ge=-90.0, le=90.0)
+    alignment: Literal["left", "center", "right"] = "center"
+    outline_stroke_px: int = Field(default=0, ge=0, le=8)
+    outline_stroke_hex: str = "#000000"
+    contact_shadow: bool = True
+    foil_finish: Literal["none", "gold_foil", "silver_foil"] = "none"
+    bg_box_highlight: bool = False
+    bg_box_hex: Optional[str] = None
+
+
+class CanvasLayerObject(BaseModel):
+    """Independent selectable & reorderable canvas layer object."""
+
+    model_config = STRICT_CONFIG
+
+    layer_id: str
+    layer_type: Literal[
+        "headline",
+        "subtext",
+        "badge",
+        "shape",
+        "contact_footer",
+        "decorative_tag",
+        "accent_line",
+        "icon",
+    ]
+    label: str
+    visible: bool = True
+    z_index: int = Field(default=10, ge=1, le=100)
+    x_pct: float = Field(default=50.0, ge=0.0, le=100.0)
+    y_pct: float = Field(default=50.0, ge=0.0, le=100.0)
+    text_content: Optional[str] = None
+    badge_style_id: Optional[str] = None
+    badge_micro: Optional[BadgeMicroStyle] = None
+    typography_micro: Optional[TypographyMicroStyle] = None
+
+
+class BadgeStudioSpec(BaseModel):
+    """Stage 4 Part 2 specification combining 30-style badge engine, micro-controls & layers."""
+
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    automation_mode: Literal["hands_free", "designer_mode"] = "hands_free"
+    selected_badge_id: Optional[str] = "scalloped_gold_stamp"
+    badge_visible: bool = True
+    replaces_layout_default_badge: bool = True
+    badge_micro: BadgeMicroStyle = Field(default_factory=BadgeMicroStyle)
+    headline_typography: TypographyMicroStyle = Field(default_factory=TypographyMicroStyle)
+    subtext_typography: TypographyMicroStyle = Field(default_factory=TypographyMicroStyle)
+    layers: list[CanvasLayerObject] = Field(default_factory=list)
+    logo_locked: bool = True
+    parent_snapshot_id: Optional[str] = None
+    branch_name: str = "main"
+
+
+class HistorySnapshotRecord(BaseModel):
+    """Non-destructive branching history snapshot record."""
+
+    model_config = STRICT_CONFIG
+
+    snapshot_id: str
+    parent_snapshot_id: Optional[str] = None
+    client_id: str
+    slot_id: int | str
+    label: str
+    branch_name: str
+    render_path_4x5: str
+    spec_json: dict[str, Any]
+    created_at: str

@@ -1,0 +1,322 @@
+{% extends "base.html" %}
+{% block title %}Badge & Layer Studio — {{ client.business_name or client.client_id }}{% endblock %}
+
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-4 mb-5">
+  <div>
+    <div class="flex items-center gap-3">
+      <a href="/" class="text-xs text-slate-400 hover:text-amber-300 transition">&larr; Dashboard</a>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/20 text-rose-200 border border-rose-400/40">
+        {{ client.status }}
+      </span>
+    </div>
+    <h2 class="text-2xl font-bold text-white mt-1.5">
+      30-Style Badge &amp; Layer Micro-Studio &middot; {{ client.business_name or client.client_id }}
+    </h2>
+  </div>
+  <div class="flex flex-wrap items-center gap-2.5">
+    <select id="slot-select" onchange="loadSlot(this.value)" class="rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-mono"></select>
+    <select id="mode-select" class="rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-amber-200">
+      <option value="hands_free">Hands-Free Auto</option>
+      <option value="designer_mode">Designer Mode</option>
+    </select>
+    <button onclick="autofillBadge()" class="px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-500 text-white hover:bg-indigo-400 transition">
+      [ ✨ Auto-Pick Smart Badge ]
+    </button>
+    <button onclick="approveBadgeStudio()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition">
+      [ Approve &amp; Continue to Uniqueness Gate ]
+    </button>
+  </div>
+</div>
+
+<div class="mb-4 flex flex-wrap gap-2 text-xs">
+  <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">&#10003; No Double-Badge Verified</span>
+  <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">&#10003; Badge Clear of Product &amp; Logo</span>
+  <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">&#10003; Logo Size Locked 110&times;110</span>
+</div>
+
+<div id="badge-toast" class="hidden mb-4 rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+  <!-- Left Column: 30-Style Badge Gallery + Layer Stack -->
+  <aside class="lg:col-span-4 space-y-4">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">30-Style Badge Library</h3>
+        <button type="button" onclick="hideBadge()" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 hover:bg-slate-700">[ Hide Badge ]</button>
+      </div>
+      <div id="family-tabs" class="flex flex-wrap gap-1 mb-3"></div>
+      <div id="badge-grid" class="grid grid-cols-2 gap-2 max-h-[300px] overflow-y-auto pr-1"></div>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">Independent Layer Stack</h3>
+        <div class="flex gap-1">
+          <select id="add-layer-type" class="rounded bg-slate-950 border border-slate-700 px-1.5 py-0.5 text-[10px] text-white">
+            <option value="decorative_tag">Decorative Tag</option>
+            <option value="accent_line">Accent Line</option>
+            <option value="shape">Shape</option>
+            <option value="icon">Icon</option>
+          </select>
+          <button type="button" onclick="addLayer()" class="px-2 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold">+ Add</button>
+        </div>
+      </div>
+      <div id="layer-list" class="space-y-1.5"></div>
+    </div>
+  </aside>
+
+  <!-- Center: Live Poster Preview + Click-to-Restore History Timeline -->
+  <section class="lg:col-span-5 space-y-4">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-center">
+      <div id="preview-box" class="mx-auto max-w-[380px] rounded-xl overflow-hidden border border-slate-700 bg-slate-950 min-h-[420px] flex items-center justify-center">
+        <p class="text-xs text-slate-500 p-8">Click <strong>[ Render &amp; Save Snapshot ]</strong> to generate poster with badge micro-controls.</p>
+      </div>
+    </div>
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">Click-to-Restore History Timeline</h3>
+        <span id="branch-indicator" class="text-[10px] font-mono text-cyan-300">branch: main</span>
+      </div>
+      <div id="history-strip" class="flex gap-2 overflow-x-auto pb-1">
+        <p class="text-xs text-slate-500 py-4">No snapshots saved yet.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Right Column: Canva-Grade Micro-Editing Inspector -->
+  <aside class="lg:col-span-3 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">
+    <div class="space-y-2">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">Badge &amp; Shape Micro-Controls</h3>
+      <select id="b-fill" class="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-white">
+        <option value="solid">Solid Fill</option>
+        <option value="two_tone_gradient">Two-Tone Gradient</option>
+        <option value="metallic_foil">Metallic Foil</option>
+        <option value="frosted_glass">Frosted Glass</option>
+      </select>
+      <div class="grid grid-cols-2 gap-2 text-[10px]">
+        <label class="text-slate-400">Stroke (px)<input id="b-stroke" type="range" min="0" max="12" value="2" class="w-full accent-amber-500" /></label>
+        <label class="text-slate-400">Corner Radius<input id="b-radius" type="range" min="0" max="60" value="18" class="w-full accent-amber-500" /></label>
+        <label class="text-slate-400">Tilt (-45..45)<input id="b-tilt" type="range" min="-45" max="45" value="0" class="w-full accent-amber-500" /></label>
+        <label class="text-slate-400">Scale (0.5..1.8)<input id="b-scale" type="range" min="0.5" max="1.8" step="0.1" value="1.0" class="w-full accent-amber-500" /></label>
+        <label class="text-slate-400">Shadow<input id="b-shadow" type="range" min="0" max="100" value="45" class="w-full accent-amber-500" /></label>
+        <label class="text-slate-400">Outer Glow<input id="b-glow" type="range" min="0" max="100" value="0" class="w-full accent-amber-500" /></label>
+        <label class="text-slate-400 col-span-2">Opacity (0..100)<input id="b-opacity" type="range" min="0" max="100" value="95" class="w-full accent-amber-500" /></label>
+      </div>
+    </div>
+
+    <div class="pt-3 border-t border-slate-800 space-y-2">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">Typography Micro-Controls</h3>
+      <div class="grid grid-cols-2 gap-2 text-[10px]">
+        <label class="text-slate-400">Tracking<input id="t-spacing" type="range" min="-4" max="16" step="1" value="0" class="w-full accent-cyan-400" /></label>
+        <label class="text-slate-400">Curved Arc<input id="t-arc" type="range" min="-90" max="90" value="0" class="w-full accent-cyan-400" /></label>
+        <label class="text-slate-400">Outline px<input id="t-outline" type="range" min="0" max="8" value="0" class="w-full accent-cyan-400" /></label>
+        <select id="t-foil" class="rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-[10px] text-white">
+          <option value="none">No Foil</option>
+          <option value="gold_foil">Gold Foil</option>
+          <option value="silver_foil">Silver Foil</option>
+        </select>
+      </div>
+      <label class="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+        <input id="t-bgbox" type="checkbox" class="accent-cyan-400" /><span>Background Highlight Box</span>
+      </label>
+    </div>
+
+    <button type="button" onclick="renderSnapshot()" class="w-full py-2.5 rounded-lg text-sm font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+      [ Render &amp; Save Snapshot ]
+    </button>
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CLIENT_ID = {{ client.client_id | tojson }};
+const SLOTS = {{ slots_json | safe }};
+const STYLES = {{ badge_styles_json | safe }};
+const FAMILIES = {{ badge_families_json | safe }};
+const SPECS = {{ specs_json | safe }};
+
+let activeSlotId = SLOTS.length ? SLOTS[0].slot_id : "slot_1";
+let activeFamily = "all";
+let currentSpec = null;
+
+function toast(msg, ok = true) {
+  const el = document.getElementById("badge-toast");
+  el.textContent = msg;
+  el.className = "mb-4 rounded-lg px-4 py-3 text-sm font-medium border " + (
+    ok ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+       : "bg-rose-500/15 text-rose-200 border-rose-500/30"
+  );
+}
+
+function initTabs() {
+  document.getElementById("slot-select").innerHTML = SLOTS.length
+    ? SLOTS.map((s) => `<option value="${s.slot_id}">${s.scheduled_date} (${s.post_type})</option>`).join("")
+    : `<option value="slot_1">slot_1</option>`;
+  const tabs = document.getElementById("family-tabs");
+  const allBtn = `<button type="button" onclick="activeFamily='all';renderBadges();" class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-white">All (30)</button>`;
+  tabs.innerHTML = allBtn + Object.values(FAMILIES).map((f) =>
+    `<button type="button" onclick="activeFamily='${f.family_id}';renderBadges();" class="text-[10px] px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">${f.family_name.split(" ")[0]}</button>`
+  ).join("");
+}
+
+function renderBadges() {
+  const list = activeFamily === "all" ? STYLES : STYLES.filter((s) => s.family_id === activeFamily);
+  document.getElementById("badge-grid").innerHTML = list.map((b) => {
+    const sel = currentSpec && currentSpec.selected_badge_id === b.badge_id;
+    return `<button type="button" onclick="selectBadge('${b.badge_id}')" class="rounded-lg border p-1.5 text-left transition ${
+      sel ? "border-amber-400 bg-amber-500/15" : "border-slate-800 bg-slate-950 hover:border-slate-600"
+    }">
+      <img src="${b.thumbnail_url}" class="w-full h-12 object-cover rounded mb-1" />
+      <div class="text-[10px] font-semibold text-white truncate">${b.style_name}</div>
+    </button>`;
+  }).join("");
+}
+
+function selectBadge(id) {
+  currentSpec.selected_badge_id = id;
+  currentSpec.badge_visible = true;
+  renderBadges();
+}
+
+function hideBadge() {
+  currentSpec.badge_visible = false;
+  toast("Badge hidden for this slot.", true);
+}
+
+function renderLayers() {
+  const box = document.getElementById("layer-list");
+  const layers = (currentSpec.layers || []).slice().sort((a, b) => b.z_index - a.z_index);
+  box.innerHTML = layers.map((l) => `
+    <div class="flex items-center justify-between gap-1 px-2 py-1.5 rounded bg-slate-950 border border-slate-800 text-[11px]">
+      <label class="flex items-center gap-1.5 truncate cursor-pointer">
+        <input type="checkbox" ${l.visible ? "checked" : ""} onchange="toggleLayer('${l.layer_id}', this.checked)" class="accent-amber-500" />
+        <span class="text-white truncate">${l.label}</span>
+      </label>
+      <div class="flex gap-1 shrink-0">
+        <button type="button" onclick="bumpZ('${l.layer_id}', 5)" class="px-1 bg-slate-800 rounded text-[10px]">↑</button>
+        <button type="button" onclick="bumpZ('${l.layer_id}', -5)" class="px-1 bg-slate-800 rounded text-[10px]">↓</button>
+      </div>
+    </div>
+  `).join("");
+}
+
+function toggleLayer(id, vis) {
+  const l = currentSpec.layers.find((x) => x.layer_id === id);
+  if (l) l.visible = vis;
+}
+
+function bumpZ(id, delta) {
+  const l = currentSpec.layers.find((x) => x.layer_id === id);
+  if (l) l.z_index = Math.max(1, Math.min(100, l.z_index + delta));
+  renderLayers();
+}
+
+function addLayer() {
+  const type = document.getElementById("add-layer-type").value;
+  currentSpec.layers.push({
+    layer_id: `lyr_${Date.now()}`,
+    layer_type: type,
+    label: type.replace(/_/g, " "),
+    visible: true,
+    z_index: 50,
+    x_pct: 20,
+    y_pct: 20,
+    text_content: "NEW",
+  });
+  renderLayers();
+}
+
+async function loadHistory() {
+  const res = await fetch(`/api/badge-studio/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/history`);
+  const data = await res.json();
+  const strip = document.getElementById("history-strip");
+  if (!data.snapshots || !data.snapshots.length) {
+    strip.innerHTML = `<p class="text-xs text-slate-500 py-4">No snapshots saved yet.</p>`;
+    return;
+  }
+  strip.innerHTML = data.snapshots.map((s) => `
+    <button type="button" onclick="restoreSnapshot('${s.snapshot_id}')" class="shrink-0 w-24 rounded-lg border border-slate-700 bg-slate-950 overflow-hidden hover:border-amber-400">
+      <img src="${s.thumbnail_url}?t=${Date.now()}" class="w-full h-24 object-cover" />
+      <div class="p-1 text-[9px] text-slate-300 truncate">${s.branch_name}</div>
+    </button>
+  `).join("");
+}
+
+async function restoreSnapshot(snapId) {
+  const res = await fetch(`/api/badge-studio/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/history/${encodeURIComponent(snapId)}/restore`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast("Restore failed.", false);
+  currentSpec = data.spec;
+  document.getElementById("branch-indicator").textContent = `branch: ${data.branch_name} (from ${snapId})`;
+  if (data.preview_url) {
+    document.getElementById("preview-box").innerHTML = `<img src="${data.preview_url}?t=${Date.now()}" class="w-full h-auto" />`;
+  }
+  renderBadges();
+  renderLayers();
+  toast(`Restored snapshot ${snapId}. Next render will branch cleanly.`, true);
+}
+
+function loadSlot(slotId) {
+  activeSlotId = slotId;
+  currentSpec = JSON.parse(JSON.stringify(SPECS[slotId].spec));
+  document.getElementById("mode-select").value = currentSpec.automation_mode;
+  renderBadges();
+  renderLayers();
+  loadHistory();
+}
+
+async function autofillBadge() {
+  const res = await fetch(`/api/badge-studio/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/autofill`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Autofill failed: ${JSON.stringify(data.detail)}`, false);
+  currentSpec = data.spec;
+  renderBadges();
+  renderLayers();
+  toast(`Smart Badge selected: ${data.badge.style_name}.`, true);
+}
+
+async function renderSnapshot() {
+  currentSpec.automation_mode = document.getElementById("mode-select").value;
+  currentSpec.badge_micro.fill_style = document.getElementById("b-fill").value;
+  currentSpec.badge_micro.stroke_weight_px = parseInt(document.getElementById("b-stroke").value, 10);
+  currentSpec.badge_micro.corner_radius_px = parseInt(document.getElementById("b-radius").value, 10);
+  currentSpec.badge_micro.tilt_angle_deg = parseFloat(document.getElementById("b-tilt").value);
+  currentSpec.badge_micro.scale_factor = parseFloat(document.getElementById("b-scale").value);
+  currentSpec.badge_micro.shadow_strength = parseInt(document.getElementById("b-shadow").value, 10);
+  currentSpec.badge_micro.outer_glow_intensity = parseInt(document.getElementById("b-glow").value, 10);
+  currentSpec.badge_micro.opacity = parseInt(document.getElementById("b-opacity").value, 10);
+  currentSpec.headline_typography.letter_spacing_px = parseFloat(document.getElementById("t-spacing").value);
+  currentSpec.headline_typography.curved_arc_deg = parseFloat(document.getElementById("t-arc").value);
+  currentSpec.headline_typography.outline_stroke_px = parseInt(document.getElementById("t-outline").value, 10);
+  currentSpec.headline_typography.foil_finish = document.getElementById("t-foil").value;
+  currentSpec.headline_typography.bg_box_highlight = document.getElementById("t-bgbox").checked;
+
+  const res = await fetch(`/api/badge-studio/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/render`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(currentSpec),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Render blocked: ${JSON.stringify(data.detail)}`, false);
+  currentSpec.parent_snapshot_id = data.snapshot.snapshot_id;
+  document.getElementById("preview-box").innerHTML = `<img src="${data.urls['4:5']}?t=${Date.now()}" class="w-full h-auto" />`;
+  document.getElementById("branch-indicator").textContent = `branch: ${data.snapshot.branch_name}`;
+  loadHistory();
+  toast(`Saved snapshot ${data.snapshot.snapshot_id} (No Double-Badge: ${data.verification.double_badge_prevented}).`, true);
+}
+
+async function approveBadgeStudio() {
+  const res = await fetch(`/api/badge-studio/${encodeURIComponent(CLIENT_ID)}/approve`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Approval failed: ${JSON.stringify(data.detail)}`, false);
+  toast(`Exported stage4_badge_studio_spec.json and transitioned to ${data.status}.`, true);
+  setTimeout(() => { window.location.href = "/"; }, 800);
+}
+
+initTabs();
+if (SLOTS.length) loadSlot(SLOTS[0].slot_id);
+</script>
+{% endblock %}

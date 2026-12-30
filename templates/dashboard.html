@@ -65,7 +65,7 @@
       </thead>
       <tbody class="divide-y divide-slate-800 text-sm">
         {% for client in clients %}
-        {% set can_start = client.schema_valid and client.has_photos and client.logo_ready and client.status not in ('READY_FOR_PREFLIGHT', 'READY_FOR_PLANNING', 'READY_FOR_PHOTOGRAPHY', 'READY_FOR_CAMERA_STUDIO', 'READY_FOR_DESIGN_STUDIO', 'READY_FOR_BADGE_STUDIO') %}
+        {% set can_start = client.schema_valid and client.has_photos and client.logo_ready and client.status not in ('READY_FOR_PREFLIGHT', 'READY_FOR_PLANNING', 'READY_FOR_PHOTOGRAPHY', 'READY_FOR_CAMERA_STUDIO', 'READY_FOR_DESIGN_STUDIO', 'READY_FOR_BADGE_STUDIO', 'READY_FOR_UNIQUENESS_GATE') %}
         <tr class="hover:bg-slate-800/40 transition" id="row-{{ client.client_id }}">
           <td class="px-5 py-4">
             <div class="font-semibold text-white">{{ client.business_name or client.client_id }}</div>
@@ -112,7 +112,11 @@
             {{ client.total_verified_bytes | format_bytes }}
           </td>
           <td class="px-4 py-4">
-            {% if client.status == 'READY_FOR_BADGE_STUDIO' %}
+            {% if client.status == 'READY_FOR_UNIQUENESS_GATE' %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/25 text-emerald-200 border border-emerald-400/40">
+                READY_FOR_UNIQUENESS_GATE
+              </span>
+            {% elif client.status == 'READY_FOR_BADGE_STUDIO' %}
               <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/20 text-rose-200 border border-rose-400/40">
                 READY_FOR_BADGE_STUDIO
               </span>
@@ -147,7 +151,11 @@
             {% endif %}
           </td>
           <td class="px-5 py-4 text-right">
-            {% if client.status in ('READY_FOR_DESIGN_STUDIO', 'READY_FOR_BADGE_STUDIO') %}
+            {% if client.status in ('READY_FOR_BADGE_STUDIO', 'READY_FOR_UNIQUENESS_GATE') %}
+              <a href="/badge-studio/{{ client.client_id }}" class="inline-block px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-500 text-white hover:bg-rose-400 transition">
+                [ Open Badge &amp; Layer Studio ]
+              </a>
+            {% elif client.status == 'READY_FOR_DESIGN_STUDIO' %}
               <a href="/design-studio/{{ client.client_id }}" class="inline-block px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
                 [ Open Design Studio ]
               </a>

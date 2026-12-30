@@ -198,6 +198,40 @@ class StateStore:
                         used_at TEXT NOT NULL,
                         FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
                     );
+
+                    CREATE TABLE IF NOT EXISTS badge_studio_specs (
+                        slot_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        spec_json TEXT NOT NULL,
+                        renders_json TEXT NOT NULL DEFAULT '{}',
+                        updated_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS client_badge_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        client_id TEXT NOT NULL,
+                        slot_id TEXT NOT NULL,
+                        badge_id TEXT NOT NULL,
+                        family_id TEXT NOT NULL,
+                        used_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS poster_history_snapshots (
+                        snapshot_id TEXT PRIMARY KEY,
+                        parent_snapshot_id TEXT,
+                        client_id TEXT NOT NULL,
+                        slot_id TEXT NOT NULL,
+                        branch_name TEXT NOT NULL DEFAULT 'main',
+                        label TEXT NOT NULL,
+                        spec_json TEXT NOT NULL,
+                        render_path_4x5 TEXT NOT NULL,
+                        render_path_9x16 TEXT,
+                        render_path_1x1 TEXT,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
                     """
                 )
                 conn.commit()
@@ -396,6 +430,7 @@ class StateStore:
             "READY_FOR_CAMERA_STUDIO",
             "READY_FOR_DESIGN_STUDIO",
             "READY_FOR_BADGE_STUDIO",
+            "READY_FOR_UNIQUENESS_GATE",
         ):
             new_status = "VERIFIED" if (schema_valid and photo_count > 0) else "ACTIVE_PARTIAL"
         else:
@@ -540,6 +575,7 @@ class StateStore:
             "READY_FOR_CAMERA_STUDIO",
             "READY_FOR_DESIGN_STUDIO",
             "READY_FOR_BADGE_STUDIO",
+            "READY_FOR_UNIQUENESS_GATE",
         }
         if status not in allowed:
             raise ValueError(f"Unsupported status {status!r}; expected one of {allowed}")
@@ -1185,6 +1221,201 @@ class StateStore:
                     (client_id,),
                 ).fetchall()
                 return [self._decode_design_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Sprint 7: Badge Studio Specs, 12-Mo Rotation & Branching History
+    # ------------------------------------------------------------------
+
+    def get_recent_badge_ids(self, client_id: str, limit: int = 144) -> list[str]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT badge_id FROM client_badge_history WHERE client_id = ? ORDER BY id DESC LIMIT ?",
+                    (client_id, int(limit)),
+                ).fetchall()
+                return [r["badge_id"] for r in rows]
+            finally:
+                conn.close()
+
+    def record_badge_usage(
+        self,
+        *,
+        client_id: str,
+        slot_id: str | int,
+        badge_id: str,
+        family_id: str,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO client_badge_history (client_id, slot_id, badge_id, family_id, used_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (client_id, str(slot_id), badge_id, family_id, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def upsert_badge_studio_spec(
+        self,
+        *,
+        client_id: str,
+        slot_id: str | int,
+        spec: dict[str, Any],
+        renders: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        slot_key = str(slot_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT renders_json FROM badge_studio_specs WHERE slot_id = ?",
+                    (slot_key,),
+                ).fetchone()
+                final_renders = (
+                    renders
+                    if renders is not None
+                    else (json.loads(existing["renders_json"]) if existing else {})
+                )
+                conn.execute(
+                    """
+                    INSERT INTO badge_studio_specs (slot_id, client_id, spec_json, renders_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(slot_id) DO UPDATE SET
+                        spec_json = excluded.spec_json,
+                        renders_json = excluded.renders_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (slot_key, client_id, json.dumps(spec), json.dumps(final_renders), now),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM badge_studio_specs WHERE slot_id = ?", (slot_key,)
+                ).fetchone()
+                return self._decode_design_row(row)
+            finally:
+                conn.close()
+
+    def get_badge_studio_spec(
+        self, client_id: str, slot_id: str | int
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM badge_studio_specs WHERE client_id = ? AND slot_id = ?",
+                    (client_id, str(slot_id)),
+                ).fetchone()
+                return self._decode_design_row(row) if row else None
+            finally:
+                conn.close()
+
+    def list_badge_studio_specs(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM badge_studio_specs WHERE client_id = ? ORDER BY updated_at ASC",
+                    (client_id,),
+                ).fetchall()
+                return [self._decode_design_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    def create_history_snapshot(
+        self,
+        *,
+        snapshot_id: str,
+        parent_snapshot_id: Optional[str],
+        client_id: str,
+        slot_id: str | int,
+        branch_name: str,
+        label: str,
+        spec: dict[str, Any],
+        render_path_4x5: str,
+        render_path_9x16: Optional[str] = None,
+        render_path_1x1: Optional[str] = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO poster_history_snapshots (
+                        snapshot_id, parent_snapshot_id, client_id, slot_id, branch_name,
+                        label, spec_json, render_path_4x5, render_path_9x16, render_path_1x1, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        snapshot_id,
+                        parent_snapshot_id,
+                        client_id,
+                        str(slot_id),
+                        branch_name,
+                        label,
+                        json.dumps(spec),
+                        render_path_4x5,
+                        render_path_9x16,
+                        render_path_1x1,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM poster_history_snapshots WHERE snapshot_id = ?",
+                    (snapshot_id,),
+                ).fetchone()
+                return self._decode_snapshot_row(row)
+            finally:
+                conn.close()
+
+    def _decode_snapshot_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["spec_json"] = json.loads(data["spec_json"])
+        return data
+
+    def list_history_snapshots(
+        self, client_id: str, slot_id: str | int
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM poster_history_snapshots
+                    WHERE client_id = ? AND slot_id = ?
+                    ORDER BY created_at ASC, rowid ASC
+                    """,
+                    (client_id, str(slot_id)),
+                ).fetchall()
+                return [self._decode_snapshot_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_history_snapshot(
+        self, client_id: str, slot_id: str | int, snapshot_id: str
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT * FROM poster_history_snapshots
+                    WHERE client_id = ? AND slot_id = ? AND snapshot_id = ?
+                    """,
+                    (client_id, str(slot_id), snapshot_id),
+                ).fetchone()
+                return self._decode_snapshot_row(row) if row else None
             finally:
                 conn.close()
 
