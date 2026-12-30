@@ -1,0 +1,16 @@
+# Python / Virtual Environments
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Environment & Local Databases
+.env
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Local Client Data & Exports (never commit client photos or staging assets)
+SureSalez_Studio_V2/

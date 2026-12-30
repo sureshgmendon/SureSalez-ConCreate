@@ -1,0 +1,198 @@
+{% extends "base.html" %}
+{% block title %}Designer Start Gate — SureSalez Poster Studio v2{% endblock %}
+
+{% block content %}
+<div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+  <div>
+    <h2 class="text-2xl font-bold text-white">Designer Start Gate Dashboard</h2>
+    <p class="text-sm text-slate-400 mt-1">
+      Workspace: <code class="text-amber-300 bg-slate-900 px-2 py-0.5 rounded">{{ workspace_root }}</code>
+    </p>
+  </div>
+  <div class="flex items-center gap-3">
+    <span class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold
+      {% if watcher_running %}bg-emerald-500/15 text-emerald-300 border border-emerald-500/30{% else %}bg-rose-500/15 text-rose-300 border border-rose-500/30{% endif %}">
+      <span class="w-2 h-2 rounded-full {% if watcher_running %}bg-emerald-400 animate-pulse{% else %}bg-rose-400{% endif %}"></span>
+      Watcher {% if watcher_running %}Active{% else %}Stopped{% endif %}
+    </span>
+    <button id="rescan-btn" onclick="rescanIncoming()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+      Rescan 01_Incoming
+    </button>
+  </div>
+</div>
+
+<!-- KPI Row -->
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+    <p class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Total Clients</p>
+    <p class="text-3xl font-bold text-white mt-2">{{ total_clients }}</p>
+  </div>
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+    <p class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Ready for Preflight</p>
+    <p class="text-3xl font-bold text-emerald-400 mt-2">{{ ready_count }}</p>
+  </div>
+  <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+    <p class="text-xs uppercase tracking-wider text-slate-400 font-semibold">SHA-256 Verified Photos</p>
+    <p class="text-3xl font-bold text-amber-400 mt-2">{{ verified_photos_total }}</p>
+  </div>
+</div>
+
+<!-- Toast Notification -->
+<div id="toast" class="hidden mb-6 rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+<!-- Client Table -->
+<div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+  <div class="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+    <h3 class="text-sm font-semibold text-white">Ingested Clients</h3>
+    <span class="text-xs text-slate-400">Read-only source: <code class="text-slate-300">01_Incoming/</code></span>
+  </div>
+
+  {% if clients %}
+  <div class="overflow-x-auto">
+    <table class="w-full text-left border-collapse">
+      <thead>
+        <tr class="text-xs uppercase tracking-wider text-slate-400 border-b border-slate-800 bg-slate-950/50">
+          <th class="px-5 py-3">Client / Folder</th>
+          <th class="px-4 py-3">Schema Valid</th>
+          <th class="px-4 py-3">Logo / Monogram</th>
+          <th class="px-4 py-3">Brand Swatches</th>
+          <th class="px-4 py-3 text-center">Batches</th>
+          <th class="px-4 py-3 text-center">Photos</th>
+          <th class="px-4 py-3 text-right">Total Size</th>
+          <th class="px-4 py-3">Status</th>
+          <th class="px-5 py-3 text-right">Action</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-800 text-sm">
+        {% for client in clients %}
+        {% set can_start = client.schema_valid and client.has_photos and client.logo_ready and client.status != 'READY_FOR_PREFLIGHT' %}
+        <tr class="hover:bg-slate-800/40 transition" id="row-{{ client.client_id }}">
+          <td class="px-5 py-4">
+            <div class="font-semibold text-white">{{ client.business_name or client.client_id }}</div>
+            <div class="text-xs text-slate-400 font-mono mt-0.5">{{ client.folder_name }}</div>
+          </td>
+          <td class="px-4 py-4">
+            {% if client.schema_valid %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                Valid
+              </span>
+            {% else %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30" title="{{ client.schema_error or 'Missing meta.json' }}">
+                Invalid
+              </span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-4">
+            {% if client.logo_ready %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                {% if client.is_auto_monogram %}Monogram{% else %}Logo Ready{% endif %}
+              </span>
+            {% else %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                Pending
+              </span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-4">
+            {% if client.has_colors %}
+              <div class="flex items-center gap-1.5">
+                <span class="w-5 h-5 rounded border border-slate-600" style="background-color: {{ client.primary_hex }}" title="Primary: {{ client.primary_hex }}"></span>
+                <span class="w-5 h-5 rounded border border-slate-600" style="background-color: {{ client.secondary_hex }}" title="Secondary: {{ client.secondary_hex }}"></span>
+                <span class="w-5 h-5 rounded border border-slate-600" style="background-color: {{ client.accent_hex }}" title="Accent: {{ client.accent_hex }}"></span>
+              </div>
+            {% else %}
+              <span class="text-xs text-slate-500">Not extracted</span>
+            {% endif %}
+          </td>
+          <td class="px-4 py-4 text-center font-mono text-slate-200">{{ client.batch_count }}</td>
+          <td class="px-4 py-4 text-center font-mono {% if client.has_photos %}text-emerald-300{% else %}text-rose-300{% endif %}">
+            {{ client.verified_photo_count }}
+          </td>
+          <td class="px-4 py-4 text-right font-mono text-slate-300">
+            {{ client.total_verified_bytes | format_bytes }}
+          </td>
+          <td class="px-4 py-4">
+            {% if client.status == 'READY_FOR_PREFLIGHT' %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                READY_FOR_PREFLIGHT
+              </span>
+            {% elif client.status == 'VERIFIED' %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                VERIFIED
+              </span>
+            {% else %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                ACTIVE_PARTIAL
+              </span>
+            {% endif %}
+          </td>
+          <td class="px-5 py-4 text-right">
+            {% if client.status == 'READY_FOR_PREFLIGHT' %}
+              <button disabled class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 cursor-not-allowed">
+                Preflight Ready
+              </button>
+            {% else %}
+              <button
+                onclick="startPipeline('{{ client.client_id }}')"
+                {% if not can_start %}disabled{% endif %}
+                class="px-3 py-1.5 rounded-lg text-xs font-semibold transition
+                  {% if can_start %}
+                    bg-emerald-500 text-slate-950 hover:bg-emerald-400 cursor-pointer
+                  {% else %}
+                    bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed
+                  {% endif %}">
+                [ Verify &amp; Start AI Pipeline ]
+              </button>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="px-6 py-16 text-center">
+    <p class="text-slate-400 text-sm">No clients ingested yet.</p>
+    <p class="text-slate-500 text-xs mt-1">
+      Drop a client folder (<code class="text-slate-300">YYYYMMDD_[client_id]_[slug]_[locality]</code>) into <code>01_Incoming/</code> or
+      <a href="/clients/new" class="text-amber-400 hover:underline">onboard a client manually</a>.
+    </p>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function showToast(msg, ok = true) {
+  const toast = document.getElementById("toast");
+  toast.textContent = msg;
+  toast.className = "mb-6 rounded-lg px-4 py-3 text-sm font-medium border " + (
+    ok
+      ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+      : "bg-rose-500/15 text-rose-200 border-rose-500/30"
+  );
+}
+
+async function startPipeline(clientId) {
+  const res = await fetch(`/api/pipeline/start/${encodeURIComponent(clientId)}`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(`Gate blocked for ${clientId}: ${JSON.stringify(data.detail)}`, false);
+    return;
+  }
+  showToast(`Client ${clientId} transitioned to ${data.status}.`, true);
+  setTimeout(() => window.location.reload(), 600);
+}
+
+async function rescanIncoming() {
+  const btn = document.getElementById("rescan-btn");
+  btn.disabled = true;
+  const res = await fetch("/api/scan", { method: "POST" });
+  const data = await res.json();
+  btn.disabled = false;
+  showToast(`Rescan complete: ${data.ingested_count} file(s) verified.`, true);
+  setTimeout(() => window.location.reload(), 500);
+}
+</script>
+{% endblock %}

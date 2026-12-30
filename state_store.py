@@ -1,0 +1,493 @@
+"""Thread-safe SQLite state store for SureSalez Poster Studio v2."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class StateStore:
+    """Persists client status, batch tracking, brand vault metadata, and SHA-256 logs."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS clients (
+                        client_id TEXT PRIMARY KEY,
+                        folder_name TEXT NOT NULL UNIQUE,
+                        business_name TEXT,
+                        slug TEXT,
+                        locality TEXT,
+                        status TEXT NOT NULL DEFAULT 'ACTIVE_PARTIAL',
+                        schema_valid INTEGER NOT NULL DEFAULT 0,
+                        schema_error TEXT,
+                        logo_ready INTEGER NOT NULL DEFAULT 0,
+                        is_auto_monogram INTEGER NOT NULL DEFAULT 0,
+                        logo_dark_path TEXT,
+                        logo_light_path TEXT,
+                        logo_icon_path TEXT,
+                        primary_hex TEXT,
+                        secondary_hex TEXT,
+                        accent_hex TEXT,
+                        batch_count INTEGER NOT NULL DEFAULT 0,
+                        verified_photo_count INTEGER NOT NULL DEFAULT 0,
+                        total_verified_bytes INTEGER NOT NULL DEFAULT 0,
+                        meta_path TEXT,
+                        brand_source_path TEXT,
+                        raw_logo_path TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS batches (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        client_id TEXT NOT NULL,
+                        batch_name TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'ACTIVE_PARTIAL',
+                        verified_file_count INTEGER NOT NULL DEFAULT 0,
+                        verified_bytes INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(client_id, batch_name),
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS ingested_files (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        client_id TEXT NOT NULL,
+                        batch_name TEXT NOT NULL DEFAULT '',
+                        relative_path TEXT NOT NULL,
+                        filename TEXT NOT NULL,
+                        asset_kind TEXT NOT NULL,
+                        source_path TEXT NOT NULL,
+                        dest_path TEXT NOT NULL,
+                        sha256 TEXT NOT NULL,
+                        size_bytes INTEGER NOT NULL,
+                        stability_verified INTEGER NOT NULL DEFAULT 1,
+                        sha256_verified INTEGER NOT NULL DEFAULT 1,
+                        ingested_at TEXT NOT NULL,
+                        UNIQUE(client_id, relative_path),
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def upsert_client(
+        self,
+        client_id: str,
+        folder_name: str,
+        slug: Optional[str] = None,
+        locality: Optional[str] = None,
+        business_name: Optional[str] = None,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO clients (client_id, folder_name, business_name, slug, locality, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(client_id) DO UPDATE SET
+                        folder_name = excluded.folder_name,
+                        business_name = COALESCE(excluded.business_name, clients.business_name),
+                        slug = COALESCE(excluded.slug, clients.slug),
+                        locality = COALESCE(excluded.locality, clients.locality),
+                        updated_at = excluded.updated_at
+                    """,
+                    (client_id, folder_name, business_name, slug, locality, now, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def record_ingested_file(
+        self,
+        *,
+        client_id: str,
+        folder_name: str,
+        slug: str,
+        locality: str,
+        batch_name: str,
+        relative_path: str,
+        filename: str,
+        asset_kind: str,
+        source_path: str,
+        dest_path: str,
+        sha256: str,
+        size_bytes: int,
+        stability_verified: bool = True,
+        sha256_verified: bool = True,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO clients (client_id, folder_name, slug, locality, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(client_id) DO UPDATE SET
+                        folder_name = excluded.folder_name,
+                        slug = COALESCE(clients.slug, excluded.slug),
+                        locality = COALESCE(clients.locality, excluded.locality),
+                        updated_at = excluded.updated_at
+                    """,
+                    (client_id, folder_name, slug, locality, now, now),
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO ingested_files (
+                        client_id, batch_name, relative_path, filename, asset_kind,
+                        source_path, dest_path, sha256, size_bytes,
+                        stability_verified, sha256_verified, ingested_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(client_id, relative_path) DO UPDATE SET
+                        batch_name = excluded.batch_name,
+                        filename = excluded.filename,
+                        asset_kind = excluded.asset_kind,
+                        source_path = excluded.source_path,
+                        dest_path = excluded.dest_path,
+                        sha256 = excluded.sha256,
+                        size_bytes = excluded.size_bytes,
+                        stability_verified = excluded.stability_verified,
+                        sha256_verified = excluded.sha256_verified,
+                        ingested_at = excluded.ingested_at
+                    """,
+                    (
+                        client_id,
+                        batch_name,
+                        relative_path,
+                        filename,
+                        asset_kind,
+                        source_path,
+                        dest_path,
+                        sha256,
+                        size_bytes,
+                        1 if stability_verified else 0,
+                        1 if sha256_verified else 0,
+                        now,
+                    ),
+                )
+
+                # Update asset shortcut paths
+                if asset_kind == "meta":
+                    conn.execute(
+                        "UPDATE clients SET meta_path = ?, updated_at = ? WHERE client_id = ?",
+                        (dest_path, now, client_id),
+                    )
+                elif asset_kind == "brand_source":
+                    conn.execute(
+                        "UPDATE clients SET brand_source_path = ?, updated_at = ? WHERE client_id = ?",
+                        (dest_path, now, client_id),
+                    )
+                elif asset_kind == "logo":
+                    conn.execute(
+                        "UPDATE clients SET raw_logo_path = ?, updated_at = ? WHERE client_id = ?",
+                        (dest_path, now, client_id),
+                    )
+
+                # Track batch summary when inside Batch_XX
+                if batch_name:
+                    row = conn.execute(
+                        """
+                        SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS total
+                        FROM ingested_files
+                        WHERE client_id = ? AND batch_name = ? AND sha256_verified = 1
+                        """,
+                        (client_id, batch_name),
+                    ).fetchone()
+                    conn.execute(
+                        """
+                        INSERT INTO batches (client_id, batch_name, status, verified_file_count, verified_bytes, updated_at)
+                        VALUES (?, ?, 'VERIFIED', ?, ?, ?)
+                        ON CONFLICT(client_id, batch_name) DO UPDATE SET
+                            status = 'VERIFIED',
+                            verified_file_count = excluded.verified_file_count,
+                            verified_bytes = excluded.verified_bytes,
+                            updated_at = excluded.updated_at
+                        """,
+                        (client_id, batch_name, int(row["cnt"]), int(row["total"]), now),
+                    )
+
+                self._recompute_client_metrics(conn, client_id, now)
+                conn.commit()
+            finally:
+                conn.close()
+
+    def _recompute_client_metrics(
+        self, conn: sqlite3.Connection, client_id: str, now: str
+    ) -> None:
+        photo_row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM ingested_files
+            WHERE client_id = ? AND asset_kind = 'shot' AND sha256_verified = 1
+            """,
+            (client_id,),
+        ).fetchone()
+        bytes_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(size_bytes), 0) AS total
+            FROM ingested_files
+            WHERE client_id = ? AND sha256_verified = 1
+            """,
+            (client_id,),
+        ).fetchone()
+        batch_row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT batch_name) AS cnt
+            FROM ingested_files
+            WHERE client_id = ? AND batch_name != '' AND sha256_verified = 1
+            """,
+            (client_id,),
+        ).fetchone()
+
+        client_row = conn.execute(
+            "SELECT status, schema_valid FROM clients WHERE client_id = ?",
+            (client_id,),
+        ).fetchone()
+
+        photo_count = int(photo_row["cnt"])
+        total_bytes = int(bytes_row["total"])
+        batch_count = int(batch_row["cnt"])
+
+        current_status = client_row["status"] if client_row else "ACTIVE_PARTIAL"
+        schema_valid = bool(client_row["schema_valid"]) if client_row else False
+
+        if current_status != "READY_FOR_PREFLIGHT":
+            new_status = "VERIFIED" if (schema_valid and photo_count > 0) else "ACTIVE_PARTIAL"
+        else:
+            new_status = "READY_FOR_PREFLIGHT"
+
+        conn.execute(
+            """
+            UPDATE clients
+            SET batch_count = ?,
+                verified_photo_count = ?,
+                total_verified_bytes = ?,
+                status = ?,
+                updated_at = ?
+            WHERE client_id = ?
+            """,
+            (batch_count, photo_count, total_bytes, new_status, now, client_id),
+        )
+
+    def update_schema_status(
+        self,
+        client_id: str,
+        *,
+        valid: bool,
+        error: Optional[str] = None,
+        business_name: Optional[str] = None,
+        slug: Optional[str] = None,
+        locality: Optional[str] = None,
+        meta_path: Optional[str] = None,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE clients
+                    SET schema_valid = ?,
+                        schema_error = ?,
+                        business_name = COALESCE(?, business_name),
+                        slug = COALESCE(?, slug),
+                        locality = COALESCE(?, locality),
+                        meta_path = COALESCE(?, meta_path),
+                        updated_at = ?
+                    WHERE client_id = ?
+                    """,
+                    (
+                        1 if valid else 0,
+                        error,
+                        business_name,
+                        slug,
+                        locality,
+                        meta_path,
+                        now,
+                        client_id,
+                    ),
+                )
+                self._recompute_client_metrics(conn, client_id, now)
+                conn.commit()
+            finally:
+                conn.close()
+
+    def update_brand_colors(
+        self,
+        client_id: str,
+        *,
+        primary_hex: str,
+        secondary_hex: str,
+        accent_hex: str,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE clients
+                    SET primary_hex = ?,
+                        secondary_hex = ?,
+                        accent_hex = ?,
+                        updated_at = ?
+                    WHERE client_id = ?
+                    """,
+                    (primary_hex, secondary_hex, accent_hex, now, client_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def update_brand_assets(
+        self,
+        client_id: str,
+        *,
+        primary_hex: str,
+        secondary_hex: str,
+        accent_hex: str,
+        dark_path: str,
+        light_path: str,
+        icon_path: str,
+        is_auto_monogram: bool,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE clients
+                    SET primary_hex = ?,
+                        secondary_hex = ?,
+                        accent_hex = ?,
+                        logo_dark_path = ?,
+                        logo_light_path = ?,
+                        logo_icon_path = ?,
+                        logo_ready = 1,
+                        is_auto_monogram = ?,
+                        updated_at = ?
+                    WHERE client_id = ?
+                    """,
+                    (
+                        primary_hex,
+                        secondary_hex,
+                        accent_hex,
+                        dark_path,
+                        light_path,
+                        icon_path,
+                        1 if is_auto_monogram else 0,
+                        now,
+                        client_id,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def transition_client_status(self, client_id: str, status: str) -> None:
+        allowed = {"ACTIVE_PARTIAL", "VERIFIED", "READY_FOR_PREFLIGHT"}
+        if status not in allowed:
+            raise ValueError(f"Unsupported status {status!r}; expected one of {allowed}")
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE clients SET status = ?, updated_at = ? WHERE client_id = ?",
+                    (status, now, client_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def _enrich_client_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["schema_valid"] = bool(data["schema_valid"])
+        data["logo_ready"] = bool(data["logo_ready"])
+        data["is_auto_monogram"] = bool(data["is_auto_monogram"])
+        data["has_colors"] = bool(
+            data["primary_hex"] and data["secondary_hex"] and data["accent_hex"]
+        )
+        data["has_photos"] = int(data["verified_photo_count"]) > 0
+        data["can_start_pipeline"] = bool(
+            data["schema_valid"] and data["has_photos"] and data["logo_ready"]
+        )
+        return data
+
+    def get_client(self, client_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM clients WHERE client_id = ?", (client_id,)
+                ).fetchone()
+                return self._enrich_client_row(row) if row else None
+            finally:
+                conn.close()
+
+    def list_clients(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM clients ORDER BY updated_at DESC"
+                ).fetchall()
+                return [self._enrich_client_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    def list_client_files(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM ingested_files WHERE client_id = ? ORDER BY relative_path ASC",
+                    (client_id,),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def list_client_batches(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM batches WHERE client_id = ? ORDER BY batch_name ASC",
+                    (client_id,),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()

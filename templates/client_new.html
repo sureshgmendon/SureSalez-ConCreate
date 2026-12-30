@@ -1,0 +1,185 @@
+{% extends "base.html" %}
+{% block title %}Onboard Client — SureSalez Poster Studio v2{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl mx-auto">
+  <div class="mb-6">
+    <h2 class="text-2xl font-bold text-white">One-Time Client Profile Setup</h2>
+    <p class="text-sm text-slate-400 mt-1">
+      Creates <code class="text-amber-300">[client_id]_meta.json</code> in <code>01_Incoming/</code>, verifies SHA-256 into <code>02_Processing/</code>, and generates the Brand Vault.
+    </p>
+  </div>
+
+  <div id="form-feedback" class="hidden mb-6 rounded-lg px-4 py-3 text-sm border"></div>
+
+  <form id="client-form" class="space-y-6" enctype="multipart/form-data">
+    <!-- Business & Contact -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-6">
+      <h3 class="text-sm font-semibold text-amber-400 uppercase tracking-wider mb-4">1. Business &amp; Contact Details</h3>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Client ID *</label>
+          <input name="client_id" required placeholder="SS001" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Business Name *</label>
+          <input name="business_name" required placeholder="Royal Silk Emporium" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Slug (lowercase-hyphen) *</label>
+          <input name="slug" required placeholder="royal-silk" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Folder Date (YYYYMMDD)</label>
+          <input name="folder_date" value="{{ today_date }}" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono" />
+        </div>
+        <div class="md:col-span-2">
+          <label class="block text-xs text-slate-400 mb-1">Physical Address *</label>
+          <input name="physical_address" required placeholder="12 Usman Road, T Nagar, Chennai" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">WhatsApp Number *</label>
+          <input name="whatsapp_number" required placeholder="+919876543210" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Instagram Handle *</label>
+          <input name="instagram" required placeholder="@royalsilkchennai" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Operator Location *</label>
+          <input name="operator_location" required placeholder="Chennai" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Applied Festival Calendar *</label>
+          <input name="applied_festival_calendar" required value="Pongal_Diwali_2026" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Target City *</label>
+          <input name="city" required placeholder="Chennai" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Target Locality *</label>
+          <input name="locality" required placeholder="t-nagar" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">State *</label>
+          <input name="state" required placeholder="Tamil Nadu" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+      </div>
+    </section>
+
+    <!-- Catalog & Audience -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-6">
+      <h3 class="text-sm font-semibold text-amber-400 uppercase tracking-wider mb-4">2. Product Catalog &amp; Target Audience</h3>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Business Category *</label>
+          <input name="business_category" required placeholder="Ethnic Fashion Retail" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Product Types (comma-separated) *</label>
+          <input name="product_types" required placeholder="Sarees, Lehengas, Kurtas" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div class="md:col-span-2">
+          <label class="block text-xs text-slate-400 mb-1">Catalog Items (JSON array)</label>
+          <textarea name="catalog_items_json" rows="2" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white font-mono">[{"name":"Kanchipuram Bridal Saree","material":"Pure Silk","category":"Bridal"}]</textarea>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Audience Demographics *</label>
+          <input name="demographics" required placeholder="Women 22-48, Wedding Families" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Buying Preferences *</label>
+          <input name="buying_preferences" required placeholder="Festive quality, WhatsApp enquiry" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+      </div>
+    </section>
+
+    <!-- Offer Rules -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-6">
+      <h3 class="text-sm font-semibold text-amber-400 uppercase tracking-wider mb-4">3. Promotional &amp; Offer Rules</h3>
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Offer Type *</label>
+          <select name="offer_type" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white">
+            <option value="percentage_off">percentage_off (e.g. 25% OFF)</option>
+            <option value="flat_off">flat_off (e.g. ₹500 OFF)</option>
+            <option value="bogo">bogo (Buy 1 Get 1)</option>
+            <option value="free_gift_combo">free_gift_combo (Free Gift / Combo)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Offer Headline *</label>
+          <input name="offer_headline" required placeholder="Festive Grand Sale" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Offer Value *</label>
+          <input name="offer_value" required placeholder="25% OFF" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+        </div>
+        <div class="md:col-span-3">
+          <label class="block text-xs text-slate-400 mb-1">Seasonal Discounts (JSON array)</label>
+          <textarea name="seasonal_discounts_json" rows="2" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white font-mono">[{"season":"Diwali","label":"Festival Bonus","offer_value":"Extra 10% OFF"}]</textarea>
+        </div>
+      </div>
+    </section>
+
+    <!-- Brand Vault Uploads -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-6">
+      <h3 class="text-sm font-semibold text-amber-400 uppercase tracking-wider mb-4">4. Brand Assets &amp; Logo Vault (Optional)</h3>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Digital Logo (.png / .jpg / .svg)</label>
+          <input type="file" name="logo_file" accept=".png,.jpg,.svg" class="w-full text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700" />
+          <p class="text-[11px] text-slate-500 mt-1">Leave blank to auto-generate crisp Light, Dark &amp; Icon monogram badges.</p>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Visiting Card / Brand Source (.jpg / .png)</label>
+          <input type="file" name="brand_source_file" accept=".jpg,.png" class="w-full text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700" />
+          <p class="text-[11px] text-slate-500 mt-1">Used for K-Means brand color extraction if hex colors are omitted.</p>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Primary Hex (optional)</label>
+          <input name="primary_hex" placeholder="#8B1E3F" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Secondary Hex (optional)</label>
+          <input name="secondary_hex" placeholder="#1E293B" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Accent Hex (optional)</label>
+          <input name="accent_hex" placeholder="#F59E0B" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono" />
+        </div>
+      </div>
+    </section>
+
+    <div class="flex items-center justify-end gap-3">
+      <a href="/" class="px-4 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-800 transition">Cancel</a>
+      <button type="submit" class="px-6 py-2 rounded-lg text-sm font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+        Save Profile &amp; Generate Brand Vault
+      </button>
+    </div>
+  </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById("client-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const feedback = document.getElementById("form-feedback");
+  const formData = new FormData(e.target);
+  const res = await fetch("/api/clients", { method: "POST", body: formData });
+  const data = await res.json();
+  if (!res.ok) {
+    feedback.textContent = "Error: " + JSON.stringify(data.detail || data.errors);
+    feedback.className = "mb-6 rounded-lg px-4 py-3 text-sm border bg-rose-500/15 text-rose-200 border-rose-500/30";
+    return;
+  }
+  feedback.textContent = `Created client ${data.client_id} in ${data.folder_name}. Redirecting to dashboard...`;
+  feedback.className = "mb-6 rounded-lg px-4 py-3 text-sm border bg-emerald-500/15 text-emerald-200 border-emerald-500/30";
+  setTimeout(() => { window.location.href = "/"; }, 700);
+});
+</script>
+{% endblock %}
