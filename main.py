@@ -32,6 +32,19 @@ from preflight_engine import (
     refine_existing_cutout,
     run_preflight_processing,
 )
+from photography_catalog import (
+    CAMERA_ANGLES,
+    FROZEN_SCENE_KITS,
+    LIGHTING_STYLES,
+    UNBREAKABLE_CAMERA_RULES,
+    get_photography_catalog_payload,
+)
+from photography_engine import (
+    autofill_photography_spec,
+    compile_photography_prompt,
+    get_or_generate_scene_kit,
+    validate_kit_never_mix,
+)
 from prompt_synthesizer import (
     LOCKED_NEGATIVE_PROMPT,
     autofill_plan_from_client,
@@ -45,6 +58,7 @@ from schemas import (
     ClientProfileMeta,
     CutoutRefineOptions,
     ImagePrepOptions,
+    PhotographyProductionSpec,
     PreProductionPlan,
     SeasonalDiscount,
     SUB_WIZARD_REQUIRED_KEYS,
@@ -1028,6 +1042,165 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
         updated = state_store.get_client(client_id)
         return {
             "status": "READY_FOR_PHOTOGRAPHY",
+            "client_id": client_id,
+            "spec_path": str(spec_path),
+            "client": updated,
+        }
+
+    # ------------------------------------------------------------------
+    # Sprint 4: Stage 3 Photography Production Studio & Scene Kits
+    # ------------------------------------------------------------------
+
+    @app.get("/api/photography/catalog")
+    async def photography_catalog_api() -> dict[str, Any]:
+        payload = get_photography_catalog_payload()
+        custom_kits = state_store.list_custom_scene_kits()
+        merged_kits = {**payload["scene_kits"], **custom_kits}
+        return {**payload, "scene_kits": merged_kits}
+
+    @app.get("/photography/{client_id}", response_class=HTMLResponse)
+    async def photography_studio_page(request: Request, client_id: str) -> HTMLResponse:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        slots = state_store.list_content_calendar(client_id)
+        planning_map = {p["slot_id"]: p for p in state_store.list_planning_specs(client_id)}
+        photo_map = {p["slot_id"]: p["spec"] for p in state_store.list_photography_specs(client_id)}
+        all_kits = {**FROZEN_SCENE_KITS, **state_store.list_custom_scene_kits()}
+        return templates.TemplateResponse(
+            request=request,
+            name="photography.html",
+            context={
+                "client": client,
+                "slots_json": json.dumps(slots),
+                "planning_json": json.dumps(planning_map),
+                "photo_specs_json": json.dumps(photo_map),
+                "lighting_styles_json": json.dumps(LIGHTING_STYLES),
+                "camera_angles_json": json.dumps(CAMERA_ANGLES),
+                "kits_json": json.dumps(all_kits),
+                "unbreakable_rules": list(UNBREAKABLE_CAMERA_RULES),
+            },
+        )
+
+    @app.post("/api/photography/{client_id}/slots/{slot_id}/autofill")
+    async def photography_autofill_slot(client_id: str, slot_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        planning = state_store.get_planning_spec(client_id, slot_id)
+        if planning is not None:
+            plan_data = planning["plan"]
+            product_type = plan_data.get("product_type", "Product")
+            product_material = plan_data.get("product_material", "Material")
+            shots = plan_data.get("selected_shots") or ["hero_shot_01.jpg"]
+            subject_shot = shots[0]
+            stage2_prompt = planning.get("master_prompt", "")
+        else:
+            meta = _load_client_meta_dict(client_id)
+            catalog = meta.get("catalog_items") or []
+            product_type = catalog[0]["category"] if catalog else (meta.get("product_types") or ["Product"])[0]
+            product_material = catalog[0]["material"] if catalog else "Material"
+            shots = [r["filename"] for r in _get_client_shots(client_id)]
+            subject_shot = shots[0] if shots else "hero_shot_01.jpg"
+            stage2_prompt = ""
+
+        spec = autofill_photography_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            product_type=product_type,
+            product_material=product_material,
+            subject_shot=subject_shot,
+            stage2_master_prompt=stage2_prompt,
+            state_store=state_store,
+        )
+        kit = get_or_generate_scene_kit(product_type, product_material, state_store=state_store)
+        return {"slot_id": slot_id, "spec": spec.model_dump(), "kit": kit}
+
+    @app.post("/api/photography/{client_id}/slots/{slot_id}/save")
+    async def photography_save_slot(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        try:
+            body = await request.json()
+            spec = PhotographyProductionSpec.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        # Resolve matched kit for Strict Never-Mix check
+        all_kits = {**FROZEN_SCENE_KITS, **state_store.list_custom_scene_kits()}
+        kit = all_kits.get(spec.product_family)
+        if kit is None:
+            planning = state_store.get_planning_spec(client_id, slot_id)
+            if planning is not None:
+                p_type = planning["plan"].get("product_type", spec.product_family)
+                p_mat = planning["plan"].get("product_material", "Material")
+            else:
+                p_type, p_mat = spec.product_family, "Material"
+            kit = get_or_generate_scene_kit(p_type, p_mat, state_store=state_store)
+
+        try:
+            validate_kit_never_mix(kit, spec.scene_layers, spec.automation_mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        planning = state_store.get_planning_spec(client_id, slot_id)
+        stage2_prompt = planning["master_prompt"] if planning else ""
+        photo_block, updated_master = compile_photography_prompt(stage2_prompt, spec)
+        spec.compiled_photography_prompt = photo_block
+        if not spec.updated_master_prompt.strip():
+            spec.updated_master_prompt = updated_master
+
+        saved = state_store.upsert_photography_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            spec=spec.model_dump(),
+        )
+        state_store.record_rotation_usage(
+            client_id=client_id,
+            family_id=spec.product_family,
+            lighting_style_id=spec.lighting_style_id,
+            surface=spec.scene_layers.surface,
+            foreground=spec.scene_layers.foreground,
+            background=spec.scene_layers.background,
+        )
+        return {"status": "saved", "slot_id": slot_id, "spec": saved["spec"]}
+
+    @app.post("/api/photography/{client_id}/approve")
+    async def photography_approve(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        specs = state_store.list_photography_specs(client_id)
+        if not specs:
+            raise HTTPException(
+                status_code=400,
+                detail="Generate or save at least one photography spec before approving",
+            )
+
+        staging_dir = studio_config.staging_dir / client["folder_name"]
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        spec_path = staging_dir / "stage3_photography_spec.json"
+        snapshot = {
+            "client_id": client_id,
+            "folder_name": client["folder_name"],
+            "exported_at": datetime.now().isoformat(),
+            "photography_spec_count": len(specs),
+            "specs": specs,
+        }
+        spec_path.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+
+        state_store.transition_client_status(client_id, "READY_FOR_CAMERA_STUDIO")
+        updated = state_store.get_client(client_id)
+        return {
+            "status": "READY_FOR_CAMERA_STUDIO",
             "client_id": client_id,
             "spec_path": str(spec_path),
             "client": updated,

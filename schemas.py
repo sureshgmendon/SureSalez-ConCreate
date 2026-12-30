@@ -394,3 +394,87 @@ class AutofillSlotRequest(BaseModel):
     model_config = STRICT_CONFIG
 
     slot_id: str
+
+
+# ---------------------------------------------------------------------------
+# Sprint 4: Stage 3 Photography Production Blueprint & Scene Kits
+# ---------------------------------------------------------------------------
+
+CameraAngleId = Literal[
+    "eye_level_straight_on",
+    "slight_high_angle",
+    "top_down_flat_lay",
+    "hero_low_angle",
+    "three_quarter_side_view",
+    "close_full_frame_view",
+]
+
+CameraFocusMode = Literal["shallow_dof_blur", "sharp_full_focus"]
+
+
+class PropPlacement(BaseModel):
+    """Exact spatial placement rule for a scene prop."""
+
+    model_config = STRICT_CONFIG
+
+    prop_name: str
+    depth: Literal["behind", "beside", "overlapping"]
+    anchor: Literal["top", "bottom", "left", "right"]
+    is_custom_override: bool = False
+
+    @field_validator("prop_name")
+    @classmethod
+    def _non_empty_prop(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("prop_name must not be empty")
+        return v.strip()
+
+
+class SceneLayersSpec(BaseModel):
+    """4-layer scene construction with exact prop placements."""
+
+    model_config = STRICT_CONFIG
+
+    surface: str
+    subject_shot: str
+    background: str
+    foreground: str
+    prop_placements: list[PropPlacement] = Field(default_factory=list)
+
+    @field_validator("surface", "subject_shot", "background", "foreground")
+    @classmethod
+    def _non_empty_layer(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Scene layer field must not be empty")
+        return v.strip()
+
+
+class PhotographyProductionSpec(BaseModel):
+    """Frozen Stage 3 photography setup for a single content calendar slot."""
+
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    product_family: str
+    environment: Literal["indoor", "outdoor"]
+    lighting_style_id: int = Field(ge=1, le=16)
+    lighting_style_name: str
+    camera_angle: CameraAngleId
+    camera_focus: CameraFocusMode = "shallow_dof_blur"
+
+    # Locked unbreakable camera rules
+    enforce_100_percent_visibility: Literal[True] = True
+    enforce_props_never_cover_product: Literal[True] = True
+
+    scene_layers: SceneLayersSpec
+    kit_source: Literal["frozen_kit", "auto_generated_kit", "designer_override"]
+    automation_mode: Literal["hands_free", "designer_override"] = "hands_free"
+    compiled_photography_prompt: str = ""
+    updated_master_prompt: str = ""
+
+    @field_validator("product_family", "lighting_style_name")
+    @classmethod
+    def _non_empty_field(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Field must not be empty")
+        return v.strip()

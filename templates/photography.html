@@ -1,0 +1,349 @@
+{% extends "base.html" %}
+{% block title %}Photography Studio — {{ client.business_name or client.client_id }}{% endblock %}
+
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+  <div>
+    <div class="flex items-center gap-3">
+      <a href="/" class="text-xs text-slate-400 hover:text-amber-300 transition">&larr; Dashboard</a>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-500/30">
+        {{ client.status }}
+      </span>
+    </div>
+    <h2 class="text-2xl font-bold text-white mt-1.5">
+      Stage 3 Photography Production Studio &middot; {{ client.business_name or client.client_id }}
+    </h2>
+    <p class="text-xs text-slate-400 mt-0.5">16 Lighting Styles &middot; 6 Camera Angles &middot; Strict Never-Mix Scene Kits</p>
+  </div>
+  <div class="flex items-center gap-3">
+    <button onclick="autofillPhotography()" class="px-4 py-2 rounded-lg text-sm font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+      [ Auto-Generate Hands-Free Setup ]
+    </button>
+    <button onclick="approvePhotography()" class="px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition">
+      [ Approve Photography &amp; Open Live Camera ]
+    </button>
+  </div>
+</div>
+
+<!-- Locked Unbreakable Camera Rules Banner -->
+<div class="mb-6 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-4 py-3 flex flex-wrap gap-3 items-center">
+  <span class="text-xs font-bold uppercase tracking-wider text-emerald-300">Unbreakable Camera Rules (Locked):</span>
+  {% for rule in unbreakable_rules %}
+    <span class="text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-500/30">
+      &#10003; {{ rule }}
+    </span>
+  {% endfor %}
+</div>
+
+<div id="photo-toast" class="hidden mb-5 rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Slot Selector Sidebar -->
+  <aside class="lg:col-span-3 bg-slate-900 border border-slate-800 rounded-xl p-4 max-h-[820px] flex flex-col">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400 mb-3">Calendar Slots</h3>
+    <div id="photo-slot-list" class="space-y-2 overflow-y-auto pr-1 flex-1"></div>
+  </aside>
+
+  <!-- Main Photography Production Controls -->
+  <section class="lg:col-span-9 space-y-5">
+    <!-- Environment & 16 Lighting Styles -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <h3 class="text-sm font-semibold text-white">1. Environment &amp; 16 Lighting Styles</h3>
+        <div class="flex items-center gap-2 text-xs">
+          <button type="button" onclick="setEnv('indoor')" id="env-indoor" class="px-3 py-1 rounded-lg border font-semibold">Indoor (1–8)</button>
+          <button type="button" onclick="setEnv('outdoor')" id="env-outdoor" class="px-3 py-1 rounded-lg border font-semibold">Outdoor (9–16)</button>
+        </div>
+      </div>
+      <div id="lighting-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"></div>
+    </div>
+
+    <!-- 6 Camera Angles & Focus -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <h3 class="text-sm font-semibold text-white">2. Camera Angle &amp; Focus Control</h3>
+        <select id="p-focus" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white">
+          <option value="shallow_dof_blur">Soft Blurred Background (Shallow DOF)</option>
+          <option value="sharp_full_focus">Sharp Full Focus</option>
+        </select>
+      </div>
+      <div id="angle-grid" class="grid grid-cols-2 md:grid-cols-3 gap-2.5"></div>
+    </div>
+
+    <!-- 4 Scene Layers & Prop Placement -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="text-sm font-semibold text-white">3. 4 Scene Layers &amp; Exact Prop Placement</h3>
+          <p class="text-[11px] text-slate-400" id="active-kit-label">Strict Never-Mix Scene Kit</p>
+        </div>
+        <label class="inline-flex items-center gap-2 text-xs px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 cursor-pointer">
+          <input type="checkbox" id="chk-designer-override" onchange="renderLayerSelectors()" class="accent-amber-500" />
+          <span class="text-amber-300 font-semibold">Designer Override (Allow Custom Props)</span>
+        </label>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Surface</label>
+          <select id="layer-surface" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"></select>
+        </div>
+        <div>
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Subject Shot</label>
+          <input id="layer-subject" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white font-mono" />
+        </div>
+        <div>
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Background</label>
+          <select id="layer-background" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"></select>
+        </div>
+        <div>
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Foreground</label>
+          <select id="layer-foreground" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"></select>
+        </div>
+      </div>
+
+      <div class="pt-3 border-t border-slate-800 grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div>
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Prop Name</label>
+          <input id="prop-name" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Depth</label>
+          <select id="prop-depth" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white">
+            <option value="behind">Behind</option>
+            <option value="beside" selected>Beside</option>
+            <option value="overlapping">Overlapping</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">Anchor Edge</label>
+          <select id="prop-anchor" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white">
+            <option value="top">Top</option>
+            <option value="bottom" selected>Bottom</option>
+            <option value="left">Left</option>
+            <option value="right">Right</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live Editable Updated Master Prompt -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">Updated Master Prompt (Stage 2 + Stage 3)</h3>
+        <button type="button" onclick="savePhotographySlot()" class="px-5 py-2 rounded-lg text-sm font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+          [ Save Slot Photography ]
+        </button>
+      </div>
+      <textarea id="p-master-prompt" rows="5" class="w-full rounded-lg bg-slate-950 border border-slate-700 p-3 text-xs text-slate-100 leading-relaxed font-mono" placeholder="Click Auto-Generate Hands-Free Setup to compile photography prompt..."></textarea>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CLIENT_ID = {{ client.client_id | tojson }};
+const SLOTS = {{ slots_json | safe }};
+const PLANNING = {{ planning_json | safe }};
+const PHOTO_SPECS = {{ photo_specs_json | safe }};
+const LIGHTING_STYLES = {{ lighting_styles_json | safe }};
+const CAMERA_ANGLES = {{ camera_angles_json | safe }};
+const KITS = {{ kits_json | safe }};
+
+let activeSlotId = SLOTS.length ? SLOTS[0].slot_id : null;
+let activeEnv = "indoor";
+let activeLightId = 1;
+let activeAngleId = "slight_high_angle";
+let activeFamilyId = "jewelry_luxury";
+
+function toast(msg, ok = true) {
+  const el = document.getElementById("photo-toast");
+  el.textContent = msg;
+  el.className = "mb-5 rounded-lg px-4 py-3 text-sm font-medium border " + (
+    ok ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+       : "bg-rose-500/15 text-rose-200 border-rose-500/30"
+  );
+}
+
+function renderSlotList() {
+  const box = document.getElementById("photo-slot-list");
+  if (!SLOTS.length) {
+    box.innerHTML = `<p class="text-xs text-slate-500 text-center py-6">No calendar slots found.</p>`;
+    return;
+  }
+  box.innerHTML = SLOTS.map((s) => {
+    const active = s.slot_id === activeSlotId;
+    const hasSpec = Boolean(PHOTO_SPECS[s.slot_id]);
+    return `<button type="button" onclick="selectSlot('${s.slot_id}')" class="w-full text-left p-2.5 rounded-lg border transition ${
+      active ? "bg-slate-800 border-fuchsia-400" : "bg-slate-950 border-slate-800 hover:border-fuchsia-400/60"
+    }">
+      <div class="flex items-center justify-between text-xs font-mono text-white">
+        <span>${s.scheduled_date}</span>
+        <span class="${hasSpec ? "text-emerald-400" : "text-slate-500"}">${hasSpec ? "Ready" : "Pending"}</span>
+      </div>
+      <div class="text-[11px] text-slate-400 mt-0.5">${s.is_festival ? "🎉 " + s.festival_name : s.post_type.replace(/_/g, " ")}</div>
+    </button>`;
+  }).join("");
+}
+
+function setEnv(env) {
+  activeEnv = env;
+  document.getElementById("env-indoor").className = "px-3 py-1 rounded-lg border font-semibold " + (
+    env === "indoor" ? "bg-amber-500 text-slate-950 border-amber-500" : "bg-slate-950 text-slate-300 border-slate-700"
+  );
+  document.getElementById("env-outdoor").className = "px-3 py-1 rounded-lg border font-semibold " + (
+    env === "outdoor" ? "bg-amber-500 text-slate-950 border-amber-500" : "bg-slate-950 text-slate-300 border-slate-700"
+  );
+  renderLightingGrid();
+}
+
+function renderLightingGrid() {
+  const grid = document.getElementById("lighting-grid");
+  const filtered = LIGHTING_STYLES.filter((l) => l.environment === activeEnv);
+  grid.innerHTML = filtered.map((l) => {
+    const selected = l.id === activeLightId;
+    const compat = l.compatible_families.includes(activeFamilyId) || !(activeFamilyId in KITS);
+    return `<button type="button" onclick="activeLightId=${l.id};renderLightingGrid();" class="text-left p-2.5 rounded-lg border transition ${
+      selected ? "bg-amber-500/20 border-amber-400" : "bg-slate-950 border-slate-800 hover:border-slate-600"
+    } ${compat ? "" : "opacity-50"}">
+      <div class="flex items-center justify-between text-xs font-semibold text-white">
+        <span>#${l.id} ${l.name}</span>
+      </div>
+      <p class="text-[10px] text-slate-400 mt-1">${l.description}</p>
+    </button>`;
+  }).join("");
+}
+
+function renderAngleGrid() {
+  const grid = document.getElementById("angle-grid");
+  grid.innerHTML = CAMERA_ANGLES.map((a) => {
+    const selected = a.id === activeAngleId;
+    return `<button type="button" onclick="activeAngleId='${a.id}';renderAngleGrid();" class="text-left p-2.5 rounded-lg border transition ${
+      selected ? "bg-fuchsia-500/20 border-fuchsia-400" : "bg-slate-950 border-slate-800 hover:border-slate-600"
+    }">
+      <div class="text-xs font-semibold text-white">${a.name}</div>
+      <div class="text-[10px] text-slate-400 mt-0.5">${a.best_for}</div>
+    </button>`;
+  }).join("");
+}
+
+function renderLayerSelectors(spec = null) {
+  const kit = KITS[activeFamilyId] || Object.values(KITS)[0];
+  document.getElementById("active-kit-label").textContent = `Kit: ${kit.family_name} (${kit.kit_source})`;
+  const fill = (id, items, val) => {
+    const el = document.getElementById(id);
+    el.innerHTML = items.map((i) => `<option value="${i.replace(/"/g, "&quot;")}">${i}</option>`).join("");
+    if (val) el.value = val;
+  };
+  const layers = spec ? spec.scene_layers : null;
+  fill("layer-surface", kit.surfaces, layers ? layers.surface : kit.surfaces[0]);
+  fill("layer-background", kit.backgrounds, layers ? layers.background : kit.backgrounds[0]);
+  fill("layer-foreground", kit.foregrounds, layers ? layers.foreground : kit.foregrounds[0]);
+  if (layers) {
+    document.getElementById("layer-subject").value = layers.subject_shot;
+    const p = (layers.prop_placements || [])[0];
+    if (p) {
+      document.getElementById("prop-name").value = p.prop_name;
+      document.getElementById("prop-depth").value = p.depth;
+      document.getElementById("prop-anchor").value = p.anchor;
+    }
+  } else {
+    document.getElementById("prop-name").value = kit.foregrounds[0];
+  }
+}
+
+function selectSlot(slotId) {
+  activeSlotId = slotId;
+  renderSlotList();
+  const spec = PHOTO_SPECS[slotId];
+  if (spec) {
+    activeFamilyId = spec.product_family;
+    activeEnv = spec.environment;
+    activeLightId = spec.lighting_style_id;
+    activeAngleId = spec.camera_angle;
+    document.getElementById("p-focus").value = spec.camera_focus;
+    document.getElementById("p-master-prompt").value = spec.updated_master_prompt || "";
+    document.getElementById("chk-designer-override").checked = spec.automation_mode === "designer_override";
+    setEnv(activeEnv);
+    renderAngleGrid();
+    renderLayerSelectors(spec);
+  } else {
+    const plan = PLANNING[slotId] ? PLANNING[slotId].plan : null;
+    document.getElementById("layer-subject").value = plan && plan.selected_shots ? plan.selected_shots[0] : "hero_shot_01.jpg";
+    setEnv(activeEnv);
+    renderAngleGrid();
+    renderLayerSelectors(null);
+  }
+}
+
+async function autofillPhotography() {
+  if (!activeSlotId) return toast("Select a calendar slot first.", false);
+  const res = await fetch(`/api/photography/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/autofill`, {
+    method: "POST",
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Autofill failed: ${JSON.stringify(data.detail)}`, false);
+  KITS[data.kit.family_id] = data.kit;
+  PHOTO_SPECS[activeSlotId] = data.spec;
+  selectSlot(activeSlotId);
+  toast(`Hands-free setup generated: ${data.spec.lighting_style_name} (${data.spec.environment}).`, true);
+}
+
+async function savePhotographySlot() {
+  if (!activeSlotId) return toast("Select a calendar slot first.", false);
+  const light = LIGHTING_STYLES.find((l) => l.id === activeLightId) || LIGHTING_STYLES[0];
+  const isOverride = document.getElementById("chk-designer-override").checked;
+  const payload = {
+    slot_id: activeSlotId,
+    product_family: activeFamilyId,
+    environment: activeEnv,
+    lighting_style_id: light.id,
+    lighting_style_name: light.name,
+    camera_angle: activeAngleId,
+    camera_focus: document.getElementById("p-focus").value,
+    enforce_100_percent_visibility: true,
+    enforce_props_never_cover_product: true,
+    scene_layers: {
+      surface: document.getElementById("layer-surface").value,
+      subject_shot: document.getElementById("layer-subject").value,
+      background: document.getElementById("layer-background").value,
+      foreground: document.getElementById("layer-foreground").value,
+      prop_placements: [{
+        prop_name: document.getElementById("prop-name").value,
+        depth: document.getElementById("prop-depth").value,
+        anchor: document.getElementById("prop-anchor").value,
+        is_custom_override: isOverride,
+      }],
+    },
+    kit_source: isOverride ? "designer_override" : (KITS[activeFamilyId]?.kit_source || "frozen_kit"),
+    automation_mode: isOverride ? "designer_override" : "hands_free",
+    compiled_photography_prompt: "",
+    updated_master_prompt: document.getElementById("p-master-prompt").value,
+  };
+  const res = await fetch(`/api/photography/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/save`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Save blocked: ${JSON.stringify(data.detail)}`, false);
+  PHOTO_SPECS[activeSlotId] = data.spec;
+  document.getElementById("p-master-prompt").value = data.spec.updated_master_prompt;
+  renderSlotList();
+  toast("Photography setup saved & added to anti-repeat history.", true);
+}
+
+async function approvePhotography() {
+  const res = await fetch(`/api/photography/${encodeURIComponent(CLIENT_ID)}/approve`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Approval failed: ${JSON.stringify(data.detail)}`, false);
+  toast(`Exported stage3_photography_spec.json and transitioned to ${data.status}.`, true);
+  setTimeout(() => { window.location.href = "/"; }, 800);
+}
+
+renderSlotList();
+if (activeSlotId) selectSlot(activeSlotId);
+else { setEnv("indoor"); renderAngleGrid(); renderLayerSelectors(); }
+</script>
+{% endblock %}

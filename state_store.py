@@ -134,6 +134,39 @@ class StateStore:
                         FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE,
                         FOREIGN KEY (slot_id) REFERENCES content_calendars(slot_id) ON DELETE CASCADE
                     );
+
+                    CREATE TABLE IF NOT EXISTS photography_specs (
+                        slot_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        family_id TEXT NOT NULL,
+                        lighting_style_id INTEGER NOT NULL,
+                        surface TEXT NOT NULL,
+                        foreground TEXT NOT NULL,
+                        background TEXT NOT NULL,
+                        spec_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
+
+                    CREATE TABLE IF NOT EXISTS custom_scene_kits (
+                        family_id TEXT PRIMARY KEY,
+                        family_name TEXT NOT NULL,
+                        default_environment TEXT NOT NULL,
+                        kit_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS client_rotation_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        client_id TEXT NOT NULL,
+                        family_id TEXT NOT NULL,
+                        lighting_style_id INTEGER NOT NULL,
+                        surface TEXT NOT NULL,
+                        foreground TEXT NOT NULL,
+                        background TEXT NOT NULL,
+                        used_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
                     """
                 )
                 conn.commit()
@@ -329,6 +362,7 @@ class StateStore:
             "READY_FOR_PREFLIGHT",
             "READY_FOR_PLANNING",
             "READY_FOR_PHOTOGRAPHY",
+            "READY_FOR_CAMERA_STUDIO",
         ):
             new_status = "VERIFIED" if (schema_valid and photo_count > 0) else "ACTIVE_PARTIAL"
         else:
@@ -470,6 +504,7 @@ class StateStore:
             "READY_FOR_PREFLIGHT",
             "READY_FOR_PLANNING",
             "READY_FOR_PHOTOGRAPHY",
+            "READY_FOR_CAMERA_STUDIO",
         }
         if status not in allowed:
             raise ValueError(f"Unsupported status {status!r}; expected one of {allowed}")
@@ -715,6 +750,191 @@ class StateStore:
                     (client_id,),
                 ).fetchall()
                 return [self._decode_planning_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Sprint 4: Photography Specs, Custom Scene Kits & Rotation History
+    # ------------------------------------------------------------------
+
+    def get_custom_scene_kit(self, family_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM custom_scene_kits WHERE family_id = ?",
+                    (family_id,),
+                ).fetchone()
+                if not row:
+                    return None
+                return json.loads(row["kit_json"])
+            finally:
+                conn.close()
+
+    def save_custom_scene_kit(self, kit: dict[str, Any]) -> dict[str, Any]:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO custom_scene_kits (family_id, family_name, default_environment, kit_json, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(family_id) DO UPDATE SET
+                        family_name = excluded.family_name,
+                        default_environment = excluded.default_environment,
+                        kit_json = excluded.kit_json
+                    """,
+                    (
+                        kit["family_id"],
+                        kit["family_name"],
+                        kit["default_environment"],
+                        json.dumps(kit),
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return kit
+
+    def list_custom_scene_kits(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM custom_scene_kits").fetchall()
+                return {r["family_id"]: json.loads(r["kit_json"]) for r in rows}
+            finally:
+                conn.close()
+
+    def get_rotation_history(
+        self, client_id: str, family_id: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                if family_id:
+                    rows = conn.execute(
+                        """
+                        SELECT * FROM client_rotation_history
+                        WHERE client_id = ? AND family_id = ?
+                        ORDER BY id ASC
+                        """,
+                        (client_id, family_id),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM client_rotation_history WHERE client_id = ? ORDER BY id ASC",
+                        (client_id,),
+                    ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def record_rotation_usage(
+        self,
+        *,
+        client_id: str,
+        family_id: str,
+        lighting_style_id: int,
+        surface: str,
+        foreground: str,
+        background: str,
+    ) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO client_rotation_history (
+                        client_id, family_id, lighting_style_id, surface, foreground, background, used_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (client_id, family_id, lighting_style_id, surface, foreground, background, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def upsert_photography_spec(
+        self,
+        *,
+        client_id: str,
+        slot_id: str | int,
+        spec: dict[str, Any],
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        slot_key = str(slot_id)
+        layers = spec["scene_layers"]
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO photography_specs (
+                        slot_id, client_id, family_id, lighting_style_id,
+                        surface, foreground, background, spec_json, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(slot_id) DO UPDATE SET
+                        family_id = excluded.family_id,
+                        lighting_style_id = excluded.lighting_style_id,
+                        surface = excluded.surface,
+                        foreground = excluded.foreground,
+                        background = excluded.background,
+                        spec_json = excluded.spec_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        slot_key,
+                        client_id,
+                        spec["product_family"],
+                        int(spec["lighting_style_id"]),
+                        layers["surface"],
+                        layers["foreground"],
+                        layers["background"],
+                        json.dumps(spec),
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM photography_specs WHERE slot_id = ?", (slot_key,)
+                ).fetchone()
+                return self._decode_photography_row(row)
+            finally:
+                conn.close()
+
+    def _decode_photography_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["spec"] = json.loads(data.pop("spec_json"))
+        return data
+
+    def get_photography_spec(
+        self, client_id: str, slot_id: str | int
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM photography_specs WHERE client_id = ? AND slot_id = ?",
+                    (client_id, str(slot_id)),
+                ).fetchone()
+                return self._decode_photography_row(row) if row else None
+            finally:
+                conn.close()
+
+    def list_photography_specs(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM photography_specs WHERE client_id = ? ORDER BY updated_at ASC",
+                    (client_id,),
+                ).fetchall()
+                return [self._decode_photography_row(r) for r in rows]
             finally:
                 conn.close()
 
