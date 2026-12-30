@@ -478,3 +478,95 @@ class PhotographyProductionSpec(BaseModel):
         if not v.strip():
             raise ValueError("Field must not be empty")
         return v.strip()
+
+
+# ---------------------------------------------------------------------------
+# Sprint 5: Visual Scene Gallery, Live Camera Sliders & Hybrid Shadows
+# ---------------------------------------------------------------------------
+
+LensType = Literal[
+    "24mm_wide",
+    "35mm_editorial",
+    "50mm_natural",
+    "85mm_portrait",
+    "105mm_macro",
+]
+
+
+class CameraSliders(BaseModel):
+    """6 virtual camera sliders strictly bounded -100 to +100, plus lens and angle."""
+
+    model_config = STRICT_CONFIG
+
+    zoom: int = Field(default=0, ge=-100, le=100)
+    pan_x: int = Field(default=0, ge=-100, le=100)
+    pan_y: int = Field(default=0, ge=-100, le=100)
+    rotation_tilt: int = Field(default=0, ge=-100, le=100)
+    aperture_dof: int = Field(default=25, ge=-100, le=100)
+    lighting_direction: int = Field(default=0, ge=-100, le=100)
+
+    lens_type: LensType = "50mm_natural"
+    camera_angle: CameraAngleId = "slight_high_angle"
+
+
+class ShadowConfig(BaseModel):
+    """Hybrid Grounding Engine configuration (Programmatic AO vs AI Shadow Upgrade)."""
+
+    model_config = STRICT_CONFIG
+
+    mode: Literal["programmatic_ao", "ai_shadow_upgrade"] = "programmatic_ao"
+    grounding_intensity: int = Field(default=70, ge=0, le=100)
+    contact_opacity: int = Field(default=75, ge=0, le=100)
+    ambient_spread: int = Field(default=60, ge=0, le=100)
+    surface_reflection: int = Field(default=25, ge=0, le=100)
+
+
+class CameraStudioSpec(BaseModel):
+    """Full Live Camera Studio spec persisted per calendar slot."""
+
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    selected_preset_id: str
+    color_mood: str
+    background_prompt: str
+    foreground_prompt: str
+    headline_draft: str
+    caption_draft: str
+    selected_candidate_id: Optional[str] = None
+    camera: CameraSliders = Field(default_factory=CameraSliders)
+    shadow: ShadowConfig = Field(default_factory=ShadowConfig)
+    commit_count: int = Field(default=0, ge=0)
+
+    @field_validator(
+        "selected_preset_id",
+        "color_mood",
+        "background_prompt",
+        "foreground_prompt",
+        "headline_draft",
+        "caption_draft",
+    )
+    @classmethod
+    def _non_empty_text(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Field must not be empty")
+        return v.strip()
+
+
+class NodeDiceRefreshRequest(BaseModel):
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    node_type: Literal["headline", "caption", "background"]
+    current_value: str
+    seed_offset: int = 0
+
+
+class CandidateGenerateRequest(BaseModel):
+    model_config = STRICT_CONFIG
+
+    slot_id: int | str
+    preset_id: str
+    color_mood: str
+    background_prompt: str
+    count: int = Field(default=3, ge=2, le=3)

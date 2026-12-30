@@ -65,7 +65,7 @@
       </thead>
       <tbody class="divide-y divide-slate-800 text-sm">
         {% for client in clients %}
-        {% set can_start = client.schema_valid and client.has_photos and client.logo_ready and client.status not in ('READY_FOR_PREFLIGHT', 'READY_FOR_PLANNING', 'READY_FOR_PHOTOGRAPHY', 'READY_FOR_CAMERA_STUDIO') %}
+        {% set can_start = client.schema_valid and client.has_photos and client.logo_ready and client.status not in ('READY_FOR_PREFLIGHT', 'READY_FOR_PLANNING', 'READY_FOR_PHOTOGRAPHY', 'READY_FOR_CAMERA_STUDIO', 'READY_FOR_DESIGN_STUDIO') %}
         <tr class="hover:bg-slate-800/40 transition" id="row-{{ client.client_id }}">
           <td class="px-5 py-4">
             <div class="font-semibold text-white">{{ client.business_name or client.client_id }}</div>
@@ -112,7 +112,11 @@
             {{ client.total_verified_bytes | format_bytes }}
           </td>
           <td class="px-4 py-4">
-            {% if client.status == 'READY_FOR_CAMERA_STUDIO' %}
+            {% if client.status == 'READY_FOR_DESIGN_STUDIO' %}
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                READY_FOR_DESIGN_STUDIO
+              </span>
+            {% elif client.status == 'READY_FOR_CAMERA_STUDIO' %}
               <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
                 READY_FOR_CAMERA_STUDIO
               </span>
@@ -139,7 +143,11 @@
             {% endif %}
           </td>
           <td class="px-5 py-4 text-right">
-            {% if client.status in ('READY_FOR_PHOTOGRAPHY', 'READY_FOR_CAMERA_STUDIO') %}
+            {% if client.status in ('READY_FOR_CAMERA_STUDIO', 'READY_FOR_DESIGN_STUDIO') %}
+              <a href="/camera-studio/{{ client.client_id }}" class="inline-block px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition">
+                [ Open Live Camera Studio ]
+              </a>
+            {% elif client.status == 'READY_FOR_PHOTOGRAPHY' %}
               <a href="/photography/{{ client.client_id }}" class="inline-block px-3 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-500 text-white hover:bg-fuchsia-400 transition">
                 [ Open Photography Studio ]
               </a>

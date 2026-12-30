@@ -39,6 +39,11 @@ from photography_catalog import (
     UNBREAKABLE_CAMERA_RULES,
     get_photography_catalog_payload,
 )
+from camera_studio_engine import (
+    dice_refresh_node,
+    generate_background_candidates,
+    render_grounded_composite,
+)
 from photography_engine import (
     autofill_photography_spec,
     compile_photography_prompt,
@@ -50,17 +55,28 @@ from prompt_synthesizer import (
     autofill_plan_from_client,
     synthesize_master_prompt,
 )
+from scene_presets_catalog import (
+    COLOR_MOOD_LUTS,
+    PRESET_BY_ID,
+    SCENE_PRESETS,
+    get_presets_catalog_payload,
+)
 from schemas import (
     AutofillSlotRequest,
     BrandColors,
     CalendarGenerateRequest,
+    CameraSliders,
+    CameraStudioSpec,
+    CandidateGenerateRequest,
     CatalogItem,
     ClientProfileMeta,
     CutoutRefineOptions,
     ImagePrepOptions,
+    NodeDiceRefreshRequest,
     PhotographyProductionSpec,
     PreProductionPlan,
     SeasonalDiscount,
+    ShadowConfig,
     SUB_WIZARD_REQUIRED_KEYS,
     TargetAudience,
     TargetMarket,
@@ -1201,6 +1217,354 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
         updated = state_store.get_client(client_id)
         return {
             "status": "READY_FOR_CAMERA_STUDIO",
+            "client_id": client_id,
+            "spec_path": str(spec_path),
+            "client": updated,
+        }
+
+    # ------------------------------------------------------------------
+    # Sprint 5: Visual Scene Gallery, Live Camera Studio & Hybrid Shadows
+    # ------------------------------------------------------------------
+
+    def _safe_slot_key(slot_id: int | str) -> str:
+        return "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in str(slot_id))
+
+    def _find_product_cutout_or_shot(client_id: str, slot_id: str) -> Optional[Path]:
+        planning = state_store.get_planning_spec(client_id, slot_id)
+        preferred_shot = None
+        if planning is not None:
+            shots = planning["plan"].get("selected_shots") or []
+            if shots:
+                preferred_shot = shots[0]
+
+        if preferred_shot:
+            pf = state_store.get_photo_preflight(client_id, preferred_shot)
+            if pf:
+                for key in ("cutout_path", "enhanced_path"):
+                    if pf.get(key) and Path(pf[key]).exists():
+                        return Path(pf[key])
+
+        for pf in state_store.list_photo_preflight(client_id):
+            for key in ("cutout_path", "enhanced_path"):
+                if pf.get(key) and Path(pf[key]).exists():
+                    return Path(pf[key])
+
+        return _find_first_shot(state_store, client_id)
+
+    def _init_camera_spec(client_id: str, slot_id: str) -> dict[str, Any]:
+        existing = state_store.get_camera_studio_spec(client_id, slot_id)
+        if existing is not None:
+            return existing
+
+        planning = state_store.get_planning_spec(client_id, slot_id)
+        photo = state_store.get_photography_spec(client_id, slot_id)
+        meta = _load_client_meta_dict(client_id)
+
+        default_preset = SCENE_PRESETS[0]
+        if photo is not None:
+            fam = photo["spec"].get("product_family", "")
+            for p in SCENE_PRESETS:
+                if fam == "footwear_sports" and "Footwear" in p["category"]:
+                    default_preset = p
+                    break
+                if fam == "jewelry_luxury" and "Jewelry" in p["category"]:
+                    default_preset = p
+                    break
+
+        product_name = (
+            planning["plan"].get("product_name", "Featured Collection")
+            if planning
+            else meta.get("business_name", "Featured Collection")
+        )
+        offer_val = meta.get("offer_value", "Special Offer")
+        business_name = meta.get("business_name", client_id)
+
+        spec = CameraStudioSpec(
+            slot_id=slot_id,
+            selected_preset_id=default_preset["preset_id"],
+            color_mood=default_preset["color_mood"],
+            background_prompt=default_preset["background_prompt"],
+            foreground_prompt=default_preset["foreground_prompt"],
+            headline_draft=f"{offer_val} on {product_name}",
+            caption_draft=f"Discover {product_name} at {business_name}. WhatsApp us to order!",
+            selected_candidate_id=None,
+            camera=CameraSliders(
+                lens_type=default_preset["default_lens"],
+                camera_angle=default_preset["default_camera_angle"],
+            ),
+            shadow=ShadowConfig(),
+            commit_count=0,
+        )
+        return state_store.upsert_camera_studio_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            spec=spec.model_dump(),
+            commit_count=0,
+        )
+
+    @app.get("/api/camera-studio/presets")
+    async def camera_studio_presets_api() -> dict[str, Any]:
+        return get_presets_catalog_payload()
+
+    @app.get("/camera-studio/{client_id}", response_class=HTMLResponse)
+    async def camera_studio_page(request: Request, client_id: str) -> HTMLResponse:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        slots = state_store.list_content_calendar(client_id)
+        catalog = get_presets_catalog_payload()
+        specs_map = {s["slot_id"]: _init_camera_spec(client_id, s["slot_id"]) for s in slots}
+        product_preview_url = None
+        if slots:
+            shot_file = _find_product_cutout_or_shot(client_id, slots[0]["slot_id"])
+            if shot_file:
+                shots = _get_client_shots(client_id)
+                if shots:
+                    product_preview_url = f"/api/preflight/{client_id}/media/original/{shots[0]['filename']}"
+
+        return templates.TemplateResponse(
+            request=request,
+            name="camera_studio.html",
+            context={
+                "client": client,
+                "slots_json": json.dumps(slots),
+                "presets_json": json.dumps(catalog["presets"]),
+                "luts_json": json.dumps(catalog["color_mood_luts"]),
+                "angles_json": json.dumps(CAMERA_ANGLES),
+                "specs_json": json.dumps(specs_map),
+                "product_preview_url": product_preview_url or "",
+            },
+        )
+
+    @app.get("/api/camera-studio/{client_id}/slots/{slot_id}")
+    async def camera_studio_get_slot(client_id: str, slot_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        record = _init_camera_spec(client_id, slot_id)
+        committed_url = None
+        if record.get("committed_path") and Path(record["committed_path"]).exists():
+            safe_slot = _safe_slot_key(slot_id)
+            committed_url = f"/api/camera-studio/{client_id}/media/renders/slot_{safe_slot}_committed.png"
+        return {
+            "client_id": client_id,
+            "slot_id": slot_id,
+            "spec": record["spec"],
+            "commit_count": record["commit_count"],
+            "committed_url": committed_url,
+        }
+
+    @app.post("/api/camera-studio/{client_id}/slots/{slot_id}/candidates")
+    async def camera_studio_generate_candidates(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            req = CandidateGenerateRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        staging_client_dir = studio_config.staging_dir / client["folder_name"]
+        client_palette = None
+        if client.get("primary_hex") and client.get("secondary_hex") and client.get("accent_hex"):
+            client_palette = [client["primary_hex"], client["secondary_hex"], client["accent_hex"]]
+
+        candidates = generate_background_candidates(
+            staging_client_dir=staging_client_dir,
+            slot_id=slot_id,
+            preset_id=req.preset_id,
+            color_mood=req.color_mood,
+            count=req.count,
+            client_palette_hex=client_palette,
+        )
+        for c in candidates:
+            c["url"] = f"/api/camera-studio/{client_id}/media/{c['relative_subpath']}"
+
+        return {"client_id": client_id, "slot_id": slot_id, "candidates": candidates}
+
+    @app.post("/api/camera-studio/{client_id}/slots/{slot_id}/dice-refresh")
+    async def camera_studio_dice_refresh(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            req = NodeDiceRefreshRequest.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        record = _init_camera_spec(client_id, slot_id)
+        spec_dict = dict(record["spec"])
+        meta = _load_client_meta_dict(client_id)
+        planning = state_store.get_planning_spec(client_id, slot_id)
+        product_name = (
+            planning["plan"].get("product_name", "Featured Collection")
+            if planning
+            else meta.get("business_name", "Featured Collection")
+        )
+        target_city = (
+            planning["plan"].get("target_city", "Mumbai (MMR), Maharashtra")
+            if planning
+            else (meta.get("target_market") or {}).get("city", "Mumbai")
+        )
+
+        new_val = dice_refresh_node(
+            node_type=req.node_type,
+            current_value=req.current_value,
+            seed_offset=req.seed_offset,
+            business_name=meta.get("business_name", client_id),
+            product_name=product_name,
+            offer_value=meta.get("offer_value", "Special Offer"),
+            target_city=target_city,
+        )
+
+        field_map = {
+            "headline": "headline_draft",
+            "caption": "caption_draft",
+            "background": "background_prompt",
+        }
+        spec_dict[field_map[req.node_type]] = new_val
+        updated = state_store.upsert_camera_studio_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            spec=spec_dict,
+        )
+        return {
+            "node_type": req.node_type,
+            "new_value": new_val,
+            "spec": updated["spec"],
+        }
+
+    @app.post("/api/camera-studio/{client_id}/slots/{slot_id}/apply")
+    async def camera_studio_apply_rerender(
+        client_id: str, slot_id: str, request: Request
+    ) -> dict[str, Any]:
+        """Cost-Safe Execution Gate: commits high-res composite render & increments commit_count."""
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            spec = CameraStudioSpec.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+        staging_client_dir = studio_config.staging_dir / client["folder_name"]
+        safe_slot = _safe_slot_key(slot_id)
+
+        # Locate selected candidate backdrop or generate a single backdrop from preset
+        backdrop_path: Optional[Path] = None
+        if spec.selected_candidate_id:
+            cand_file = staging_client_dir / "candidates" / f"slot_{safe_slot}" / f"{spec.selected_candidate_id}.png"
+            if cand_file.exists():
+                backdrop_path = cand_file
+        if backdrop_path is None:
+            generated = generate_background_candidates(
+                staging_client_dir=staging_client_dir,
+                slot_id=slot_id,
+                preset_id=spec.selected_preset_id,
+                color_mood=spec.color_mood,
+                count=2,
+            )
+            backdrop_path = Path(generated[0]["path"])
+            spec.selected_candidate_id = generated[0]["candidate_id"]
+
+        product_path = _find_product_cutout_or_shot(client_id, slot_id)
+        if product_path is None or not product_path.exists():
+            raise HTTPException(
+                status_code=400,
+                detail="No verified product cutout or photo found for compositing",
+            )
+
+        render_path = staging_client_dir / "renders" / f"slot_{safe_slot}_committed.png"
+        render_grounded_composite(
+            backdrop_path=backdrop_path,
+            product_cutout_path=product_path,
+            output_path=render_path,
+            color_mood=spec.color_mood,
+            camera=spec.camera,
+            shadow=spec.shadow,
+        )
+
+        existing = state_store.get_camera_studio_spec(client_id, slot_id)
+        new_count = (existing["commit_count"] if existing else 0) + 1
+        spec.commit_count = new_count
+
+        saved = state_store.upsert_camera_studio_spec(
+            client_id=client_id,
+            slot_id=slot_id,
+            spec=spec.model_dump(),
+            candidate_path=str(backdrop_path),
+            committed_path=str(render_path),
+            commit_count=new_count,
+        )
+        return {
+            "status": "committed",
+            "slot_id": slot_id,
+            "commit_count": new_count,
+            "shadow_mode": spec.shadow.mode,
+            "committed_url": f"/api/camera-studio/{client_id}/media/renders/slot_{safe_slot}_committed.png",
+            "spec": saved["spec"],
+        }
+
+    @app.get("/api/camera-studio/{client_id}/media/{subpath:path}")
+    async def camera_studio_media(client_id: str, subpath: str) -> FileResponse:
+        if ".." in subpath or subpath.startswith(("/", "\\")):
+            raise HTTPException(status_code=400, detail="Invalid media path")
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        allowed_root = (studio_config.staging_dir / client["folder_name"]).resolve()
+        target = (allowed_root / subpath).resolve()
+        try:
+            target.relative_to(allowed_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Access denied") from exc
+        if not target.exists() or not target.is_file():
+            raise HTTPException(status_code=404, detail="Media file not found")
+        return FileResponse(path=str(target))
+
+    @app.post("/api/camera-studio/{client_id}/approve")
+    async def camera_studio_approve(client_id: str) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+
+        specs = state_store.list_camera_studio_specs(client_id)
+        if not specs:
+            raise HTTPException(
+                status_code=400,
+                detail="Commit at least one camera studio slot before approving",
+            )
+
+        staging_dir = studio_config.staging_dir / client["folder_name"]
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        spec_path = staging_dir / "stage3_camera_spec.json"
+        snapshot = {
+            "client_id": client_id,
+            "folder_name": client["folder_name"],
+            "exported_at": datetime.now().isoformat(),
+            "camera_spec_count": len(specs),
+            "specs": specs,
+        }
+        spec_path.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+
+        state_store.transition_client_status(client_id, "READY_FOR_DESIGN_STUDIO")
+        updated = state_store.get_client(client_id)
+        return {
+            "status": "READY_FOR_DESIGN_STUDIO",
             "client_id": client_id,
             "spec_path": str(spec_path),
             "client": updated,

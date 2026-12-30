@@ -1,0 +1,400 @@
+{% extends "base.html" %}
+{% block title %}Live Camera Studio — {{ client.business_name or client.client_id }}{% endblock %}
+
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-4 mb-5">
+  <div>
+    <div class="flex items-center gap-3">
+      <a href="/" class="text-xs text-slate-400 hover:text-amber-300 transition">&larr; Dashboard</a>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+        {{ client.status }}
+      </span>
+      <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+        Local Preview Only (₹0 Cost) — Click Apply &amp; Re-Render to Commit
+      </span>
+    </div>
+    <h2 class="text-2xl font-bold text-white mt-1.5">
+      Live Camera Studio &middot; {{ client.business_name or client.client_id }}
+    </h2>
+  </div>
+  <div class="flex items-center gap-2.5">
+    <select id="slot-select" onchange="loadSlot(this.value)" class="rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white font-mono"></select>
+    <button onclick="approveCameraStudio()" class="px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition">
+      [ Approve &amp; Open Design Studio ]
+    </button>
+  </div>
+</div>
+
+<div id="cam-toast" class="hidden mb-4 rounded-lg px-4 py-3 text-sm font-medium border"></div>
+
+<!-- Top Visual Thumbnail Gallery (28 Presets) -->
+<section class="bg-slate-900 border border-slate-800 rounded-xl p-4 mb-6">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+    <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">
+      Visual Scene Gallery (28 Indian Shop &amp; Lifestyle Presets)
+    </h3>
+    <div class="flex flex-wrap items-center gap-2">
+      <input id="preset-search" oninput="renderPresets()" placeholder="Search presets..." class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs text-white" />
+      <select id="lut-select" onchange="updateLocalPreview()" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs text-amber-200"></select>
+    </div>
+  </div>
+  <div id="preset-grid" class="flex gap-2.5 overflow-x-auto pb-2"></div>
+</section>
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+  <!-- Center: Live Virtual Camera Preview + Side-by-Side Candidate Picker -->
+  <div class="lg:col-span-7 space-y-5">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-sm font-semibold text-white">Interactive Live Preview Stage (4:5)</h3>
+        <span id="commit-badge" class="text-xs font-mono text-slate-400">Commits: 0</span>
+      </div>
+      <div id="live-stage" class="relative mx-auto w-full max-w-[380px] aspect-[4/5] rounded-xl overflow-hidden border border-slate-700 bg-slate-950 flex items-center justify-center">
+        <img id="stage-bg" src="" alt="Stage Backdrop" class="absolute inset-0 w-full h-full object-cover transition-all duration-150" />
+        <div id="stage-shadow" class="absolute w-44 h-6 rounded-full bg-black/50 blur-md bottom-[18%] transition-all duration-150"></div>
+        {% if product_preview_url %}
+          <img id="stage-product" src="{{ product_preview_url }}" alt="Product Preview" class="relative z-10 max-h-[54%] max-w-[60%] object-contain transition-transform duration-150" />
+        {% else %}
+          <div id="stage-product" class="relative z-10 w-36 h-44 rounded-lg bg-amber-500/80 text-slate-950 font-black flex items-center justify-center text-xs shadow-lg">
+            HERO PRODUCT
+          </div>
+        {% endif %}
+      </div>
+    </div>
+
+    <!-- Side-by-Side Candidate Variation Picker -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-sm font-semibold text-white">Side-by-Side Candidate Variation Picker</h3>
+        <button type="button" onclick="generateCandidates()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition">
+          [ Generate 3 Variations ]
+        </button>
+      </div>
+      <div id="candidate-grid" class="grid grid-cols-3 gap-3">
+        <p class="col-span-3 text-xs text-slate-500 text-center py-6">Click <strong>Generate 3 Variations</strong> to render side-by-side studio backdrops.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right: Dynamic Pre-Generation Inspector, 6 Camera Sliders & Hybrid Shadows -->
+  <aside class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-5">
+    <!-- Node-Level Dice Refresh Fields -->
+    <div class="space-y-3">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">Pre-Generation Inspector (Node Dice 🎲)</h3>
+      <div>
+        <div class="flex justify-between items-center mb-1">
+          <label class="text-[11px] text-slate-400">Headline Draft</label>
+          <button type="button" onclick="diceRefresh('headline')" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300">🎲 Refresh</button>
+        </div>
+        <input id="inp-headline" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white" />
+      </div>
+      <div>
+        <div class="flex justify-between items-center mb-1">
+          <label class="text-[11px] text-slate-400">Caption Draft</label>
+          <button type="button" onclick="diceRefresh('caption')" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300">🎲 Refresh</button>
+        </div>
+        <textarea id="inp-caption" rows="2" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"></textarea>
+      </div>
+      <div>
+        <div class="flex justify-between items-center mb-1">
+          <label class="text-[11px] text-slate-400">Background Prompt</label>
+          <button type="button" onclick="diceRefresh('background')" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300">🎲 Refresh</button>
+        </div>
+        <textarea id="inp-background" rows="2" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white"></textarea>
+      </div>
+      <div>
+        <label class="block text-[11px] text-slate-400 mb-1">Foreground Prompt</label>
+        <input id="inp-foreground" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white" />
+      </div>
+    </div>
+
+    <!-- 6 Camera Sliders (-100 to +100) -->
+    <div class="pt-4 border-t border-slate-800 space-y-2.5">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">6 Virtual Camera Sliders (-100 to +100)</h3>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 text-[11px]">
+        {% for sid, label in [
+          ("zoom", "Zoom"),
+          ("pan_x", "Pan X"),
+          ("pan_y", "Pan Y"),
+          ("rotation_tilt", "Rotation / Tilt"),
+          ("aperture_dof", "Aperture / DOF"),
+          ("lighting_direction", "Light Direction")
+        ] %}
+        <div>
+          <div class="flex justify-between text-slate-400"><span>{{ label }}</span><span id="cval-{{ sid }}">0</span></div>
+          <input type="range" id="cam-{{ sid }}" min="-100" max="100" value="0" oninput="updateLocalPreview()" class="w-full accent-cyan-400" />
+        </div>
+        {% endfor %}
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 pt-2">
+        <select id="cam-lens" class="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-white">
+          <option value="24mm_wide">24mm Wide</option>
+          <option value="35mm_editorial">35mm Editorial</option>
+          <option value="50mm_natural" selected>50mm Natural</option>
+          <option value="85mm_portrait">85mm Portrait</option>
+          <option value="105mm_macro">105mm Macro</option>
+        </select>
+        <select id="cam-angle" class="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-white"></select>
+      </div>
+    </div>
+
+    <!-- Hybrid Grounding Shadow Panel -->
+    <div class="pt-4 border-t border-slate-800 space-y-2.5">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-amber-400">Hybrid Grounding Engine</h3>
+        <span id="shadow-mode-badge" class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">Fast Programmatic AO</span>
+      </div>
+      <div>
+        <div class="flex justify-between text-[11px] text-slate-400"><span>Grounding Intensity</span><span id="sval-grounding">70</span></div>
+        <input type="range" id="shd-grounding" min="0" max="100" value="70" oninput="document.getElementById('sval-grounding').textContent=this.value;updateLocalPreview();" class="w-full accent-amber-500" />
+      </div>
+      <button type="button" id="btn-ai-shadow" onclick="toggleAiShadow()" class="w-full py-2 rounded-lg text-xs font-semibold bg-slate-800 text-amber-300 border border-amber-500/40 hover:bg-slate-700 transition">
+        [ ✨ Upgrade to AI Shadow ]
+      </button>
+    </div>
+
+    <!-- Cost-Safe Commit Gate -->
+    <button type="button" onclick="applyAndRerender()" class="w-full py-3 rounded-lg text-sm font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition">
+      [ Apply &amp; Re-Render ]
+    </button>
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CLIENT_ID = {{ client.client_id | tojson }};
+const SLOTS = {{ slots_json | safe }};
+const PRESETS = {{ presets_json | safe }};
+const LUTS = {{ luts_json | safe }};
+const ANGLES = {{ angles_json | safe }};
+const SPECS = {{ specs_json | safe }};
+
+let activeSlotId = SLOTS.length ? SLOTS[0].slot_id : "slot_1";
+let activePresetId = PRESETS[0].preset_id;
+let selectedCandidateId = null;
+let shadowMode = "programmatic_ao";
+let diceSeed = 0;
+
+function toast(msg, ok = true) {
+  const el = document.getElementById("cam-toast");
+  el.textContent = msg;
+  el.className = "mb-4 rounded-lg px-4 py-3 text-sm font-medium border " + (
+    ok ? "bg-emerald-500/15 text-emerald-200 border-emerald-500/30"
+       : "bg-rose-500/15 text-rose-200 border-rose-500/30"
+  );
+}
+
+function initDropdowns() {
+  const slotSel = document.getElementById("slot-select");
+  slotSel.innerHTML = SLOTS.length
+    ? SLOTS.map((s) => `<option value="${s.slot_id}">${s.scheduled_date} (${s.post_type})</option>`).join("")
+    : `<option value="slot_1">slot_1</option>`;
+
+  const lutSel = document.getElementById("lut-select");
+  lutSel.innerHTML = Object.values(LUTS).map((l) => `<option value="${l.id}">${l.name}</option>`).join("");
+
+  const angSel = document.getElementById("cam-angle");
+  angSel.innerHTML = ANGLES.map((a) => `<option value="${a.id}">${a.name}</option>`).join("");
+}
+
+function renderPresets() {
+  const q = (document.getElementById("preset-search").value || "").toLowerCase();
+  const grid = document.getElementById("preset-grid");
+  const filtered = PRESETS.filter((p) => !q || p.title.toLowerCase().includes(q) || p.category.toLowerCase().includes(q));
+  grid.innerHTML = filtered.map((p) => {
+    const active = p.preset_id === activePresetId;
+    return `<button type="button" onclick="selectPreset('${p.preset_id}')" class="shrink-0 w-40 text-left rounded-lg overflow-hidden border transition ${
+      active ? "border-amber-400 bg-slate-800" : "border-slate-800 bg-slate-950 hover:border-amber-400/60"
+    }">
+      <img src="${p.thumbnail_url}" class="w-full h-24 object-cover" alt="${p.title}" />
+      <div class="p-2">
+        <div class="text-[11px] font-semibold text-white truncate">${p.title}</div>
+        <div class="text-[9px] text-slate-400 truncate">${p.category}</div>
+      </div>
+    </button>`;
+  }).join("");
+}
+
+function selectPreset(presetId) {
+  const p = PRESETS.find((x) => x.preset_id === presetId);
+  if (!p) return;
+  activePresetId = p.preset_id;
+  document.getElementById("lut-select").value = p.color_mood;
+  document.getElementById("inp-background").value = p.background_prompt;
+  document.getElementById("inp-foreground").value = p.foreground_prompt;
+  document.getElementById("cam-lens").value = p.default_lens;
+  document.getElementById("cam-angle").value = p.default_camera_angle;
+  document.getElementById("stage-bg").src = p.thumbnail_url;
+  renderPresets();
+  updateLocalPreview();
+}
+
+function updateLocalPreview() {
+  const zoom = parseInt(document.getElementById("cam-zoom").value, 10);
+  const panX = parseInt(document.getElementById("cam-pan_x").value, 10);
+  const panY = parseInt(document.getElementById("cam-pan_y").value, 10);
+  const rot = parseInt(document.getElementById("cam-rotation_tilt").value, 10);
+  const dof = parseInt(document.getElementById("cam-aperture_dof").value, 10);
+  const ldir = parseInt(document.getElementById("cam-lighting_direction").value, 10);
+
+  for (const [k, v] of Object.entries({ zoom, pan_x: panX, pan_y: panY, rotation_tilt: rot, aperture_dof: dof, lighting_direction: ldir })) {
+    document.getElementById(`cval-${k}`).textContent = v;
+  }
+
+  const prod = document.getElementById("stage-product");
+  const scale = 1 + (zoom / 100) * 0.35;
+  const deg = (rot / 100) * 18;
+  prod.style.transform = `translate(${panX * 0.4}px, ${panY * 0.3}px) scale(${scale}) rotate(${deg}deg)`;
+
+  const bg = document.getElementById("stage-bg");
+  const lut = LUTS[document.getElementById("lut-select").value];
+  const blurPx = Math.max(0, (dof / 100) * 8);
+  bg.style.filter = `${lut ? lut.css_filter : ""} blur(${blurPx}px)`;
+
+  const shd = document.getElementById("stage-shadow");
+  const op = (parseInt(document.getElementById("shd-grounding").value, 10) / 100) * 0.75;
+  shd.style.opacity = op;
+  shd.style.transform = `translateX(${-ldir * 0.35}px)`;
+}
+
+function toggleAiShadow() {
+  shadowMode = shadowMode === "programmatic_ao" ? "ai_shadow_upgrade" : "programmatic_ao";
+  const badge = document.getElementById("shadow-mode-badge");
+  badge.textContent = shadowMode === "ai_shadow_upgrade" ? "AI Shadow Upgrade Active" : "Fast Programmatic AO";
+  badge.className = "text-[10px] px-2 py-0.5 rounded font-semibold " + (
+    shadowMode === "ai_shadow_upgrade"
+      ? "bg-amber-500/20 text-amber-300"
+      : "bg-emerald-500/20 text-emerald-300"
+  );
+}
+
+function loadSlot(slotId) {
+  activeSlotId = slotId;
+  const rec = SPECS[slotId];
+  if (!rec) return;
+  const spec = rec.spec;
+  activePresetId = spec.selected_preset_id;
+  selectedCandidateId = spec.selected_candidate_id || null;
+  shadowMode = spec.shadow.mode;
+  document.getElementById("inp-headline").value = spec.headline_draft;
+  document.getElementById("inp-caption").value = spec.caption_draft;
+  document.getElementById("inp-background").value = spec.background_prompt;
+  document.getElementById("inp-foreground").value = spec.foreground_prompt;
+  document.getElementById("lut-select").value = spec.color_mood;
+  document.getElementById("cam-lens").value = spec.camera.lens_type;
+  document.getElementById("cam-angle").value = spec.camera.camera_angle;
+  document.getElementById("commit-badge").textContent = `Commits: ${rec.commit_count}`;
+  for (const k of ["zoom", "pan_x", "pan_y", "rotation_tilt", "aperture_dof", "lighting_direction"]) {
+    document.getElementById(`cam-${k}`).value = spec.camera[k];
+  }
+  const p = PRESETS.find((x) => x.preset_id === activePresetId) || PRESETS[0];
+  document.getElementById("stage-bg").src = p.thumbnail_url;
+  renderPresets();
+  updateLocalPreview();
+}
+
+async function generateCandidates() {
+  const payload = {
+    slot_id: activeSlotId,
+    preset_id: activePresetId,
+    color_mood: document.getElementById("lut-select").value,
+    background_prompt: document.getElementById("inp-background").value,
+    count: 3,
+  };
+  const res = await fetch(`/api/camera-studio/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/candidates`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Candidate generation failed: ${JSON.stringify(data.detail)}`, false);
+  const grid = document.getElementById("candidate-grid");
+  grid.innerHTML = data.candidates.map((c) => `
+    <div class="rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
+      <img src="${c.url}?t=${Date.now()}" class="w-full aspect-[4/5] object-cover" />
+      <button type="button" onclick="selectCandidate('${c.candidate_id}', '${c.url}')" class="w-full py-1.5 text-[11px] font-semibold bg-slate-800 hover:bg-cyan-500 hover:text-slate-950 transition">
+        [ Select Winner ]
+      </button>
+    </div>
+  `).join("");
+  toast("3 background candidates rendered.", true);
+}
+
+function selectCandidate(candId, url) {
+  selectedCandidateId = candId;
+  document.getElementById("stage-bg").src = `${url}?t=${Date.now()}`;
+  toast(`Selected ${candId} as backdrop winner.`, true);
+}
+
+async function diceRefresh(nodeType) {
+  diceSeed += 1;
+  const fieldId = nodeType === "headline" ? "inp-headline" : (nodeType === "caption" ? "inp-caption" : "inp-background");
+  const current = document.getElementById(fieldId).value;
+  const res = await fetch(`/api/camera-studio/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/dice-refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slot_id: activeSlotId, node_type: nodeType, current_value: current, seed_offset: diceSeed }),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Dice refresh failed: ${JSON.stringify(data.detail)}`, false);
+  document.getElementById(fieldId).value = data.new_value;
+  toast(`🎲 Refreshed ${nodeType} node only.`, true);
+}
+
+async function applyAndRerender() {
+  const payload = {
+    slot_id: activeSlotId,
+    selected_preset_id: activePresetId,
+    color_mood: document.getElementById("lut-select").value,
+    background_prompt: document.getElementById("inp-background").value,
+    foreground_prompt: document.getElementById("inp-foreground").value,
+    headline_draft: document.getElementById("inp-headline").value,
+    caption_draft: document.getElementById("inp-caption").value,
+    selected_candidate_id: selectedCandidateId,
+    camera: {
+      zoom: parseInt(document.getElementById("cam-zoom").value, 10),
+      pan_x: parseInt(document.getElementById("cam-pan_x").value, 10),
+      pan_y: parseInt(document.getElementById("cam-pan_y").value, 10),
+      rotation_tilt: parseInt(document.getElementById("cam-rotation_tilt").value, 10),
+      aperture_dof: parseInt(document.getElementById("cam-aperture_dof").value, 10),
+      lighting_direction: parseInt(document.getElementById("cam-lighting_direction").value, 10),
+      lens_type: document.getElementById("cam-lens").value,
+      camera_angle: document.getElementById("cam-angle").value,
+    },
+    shadow: {
+      mode: shadowMode,
+      grounding_intensity: parseInt(document.getElementById("shd-grounding").value, 10),
+      contact_opacity: 75,
+      ambient_spread: 60,
+      surface_reflection: 25,
+    },
+    commit_count: 0,
+  };
+  const res = await fetch(`/api/camera-studio/${encodeURIComponent(CLIENT_ID)}/slots/${encodeURIComponent(activeSlotId)}/apply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) return toast(`Render failed: ${JSON.stringify(data.detail)}`, false);
+  document.getElementById("commit-badge").textContent = `Commits: ${data.commit_count}`;
+  document.getElementById("stage-bg").src = `${data.committed_url}?t=${Date.now()}`;
+  toast(`Committed composite render #${data.commit_count} (${data.shadow_mode}).`, true);
+}
+
+async function approveCameraStudio() {
+  const res = await fetch(`/api/camera-studio/${encodeURIComponent(CLIENT_ID)}/approve`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return toast(`Approval failed: ${JSON.stringify(data.detail)}`, false);
+  toast(`Exported stage3_camera_spec.json and transitioned to ${data.status}.`, true);
+  setTimeout(() => { window.location.href = "/"; }, 800);
+}
+
+initDropdowns();
+renderPresets();
+if (SLOTS.length) loadSlot(SLOTS[0].slot_id);
+</script>
+{% endblock %}

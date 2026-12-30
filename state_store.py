@@ -167,6 +167,17 @@ class StateStore:
                         used_at TEXT NOT NULL,
                         FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
                     );
+
+                    CREATE TABLE IF NOT EXISTS camera_studio_specs (
+                        slot_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        spec_json TEXT NOT NULL,
+                        candidate_path TEXT,
+                        committed_path TEXT,
+                        commit_count INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL,
+                        FOREIGN KEY (client_id) REFERENCES clients(client_id) ON DELETE CASCADE
+                    );
                     """
                 )
                 conn.commit()
@@ -363,6 +374,7 @@ class StateStore:
             "READY_FOR_PLANNING",
             "READY_FOR_PHOTOGRAPHY",
             "READY_FOR_CAMERA_STUDIO",
+            "READY_FOR_DESIGN_STUDIO",
         ):
             new_status = "VERIFIED" if (schema_valid and photo_count > 0) else "ACTIVE_PARTIAL"
         else:
@@ -505,6 +517,7 @@ class StateStore:
             "READY_FOR_PLANNING",
             "READY_FOR_PHOTOGRAPHY",
             "READY_FOR_CAMERA_STUDIO",
+            "READY_FOR_DESIGN_STUDIO",
         }
         if status not in allowed:
             raise ValueError(f"Unsupported status {status!r}; expected one of {allowed}")
@@ -935,6 +948,99 @@ class StateStore:
                     (client_id,),
                 ).fetchall()
                 return [self._decode_photography_row(r) for r in rows]
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Sprint 5: Live Camera Studio Specs & Cost-Safe Commit Counter
+    # ------------------------------------------------------------------
+
+    def upsert_camera_studio_spec(
+        self,
+        *,
+        client_id: str,
+        slot_id: str | int,
+        spec: dict[str, Any],
+        candidate_path: Optional[str] = None,
+        committed_path: Optional[str] = None,
+        commit_count: Optional[int] = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        slot_key = str(slot_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT candidate_path, committed_path, commit_count FROM camera_studio_specs WHERE slot_id = ?",
+                    (slot_key,),
+                ).fetchone()
+                final_candidate = candidate_path if candidate_path is not None else (existing["candidate_path"] if existing else None)
+                final_committed = committed_path if committed_path is not None else (existing["committed_path"] if existing else None)
+                final_count = commit_count if commit_count is not None else (int(existing["commit_count"]) if existing else int(spec.get("commit_count", 0)))
+
+                spec_copy = dict(spec)
+                spec_copy["commit_count"] = final_count
+
+                conn.execute(
+                    """
+                    INSERT INTO camera_studio_specs (
+                        slot_id, client_id, spec_json, candidate_path, committed_path, commit_count, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(slot_id) DO UPDATE SET
+                        spec_json = excluded.spec_json,
+                        candidate_path = excluded.candidate_path,
+                        committed_path = excluded.committed_path,
+                        commit_count = excluded.commit_count,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        slot_key,
+                        client_id,
+                        json.dumps(spec_copy),
+                        final_candidate,
+                        final_committed,
+                        final_count,
+                        now,
+                    ),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM camera_studio_specs WHERE slot_id = ?", (slot_key,)
+                ).fetchone()
+                return self._decode_camera_row(row)
+            finally:
+                conn.close()
+
+    def _decode_camera_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        data["spec"] = json.loads(data.pop("spec_json"))
+        data["commit_count"] = int(data["commit_count"])
+        return data
+
+    def get_camera_studio_spec(
+        self, client_id: str, slot_id: str | int
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM camera_studio_specs WHERE client_id = ? AND slot_id = ?",
+                    (client_id, str(slot_id)),
+                ).fetchone()
+                return self._decode_camera_row(row) if row else None
+            finally:
+                conn.close()
+
+    def list_camera_studio_specs(self, client_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM camera_studio_specs WHERE client_id = ? ORDER BY updated_at ASC",
+                    (client_id,),
+                ).fetchall()
+                return [self._decode_camera_row(r) for r in rows]
             finally:
                 conn.close()
 
