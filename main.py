@@ -92,7 +92,10 @@ from design_catalog import (
 )
 from design_engine import (
     autofill_design_spec,
+    build_contact_footer_text,
     generate_client_palette,
+    resolve_display_permissions,
+    resolve_offer_visibility,
 )
 from photography_engine import (
     autofill_photography_spec,
@@ -126,6 +129,7 @@ from schemas import (
     CaptionGenerateRequest,
     CatalogItem,
     ClientApprovalAction,
+    ClientDisplayPermissionsUpdate,
     ClientLedgerCreate,
     ClientProfileMeta,
     CutoutRefineOptions,
@@ -138,6 +142,7 @@ from schemas import (
     PasswordChangeRequest,
     PaymentReceiptRequest,
     PhotographyProductionSpec,
+    PosterDisplayPermissions,
     PreProductionPlan,
     SeasonalDiscount,
     ShadowConfig,
@@ -334,6 +339,7 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             },
         )
 
+    @app.get("/onboard", response_class=HTMLResponse)
     @app.get("/clients/new", response_class=HTMLResponse)
     async def client_new_page(request: Request) -> HTMLResponse:
         return templates.TemplateResponse(
@@ -414,9 +420,9 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
         client_id: str = Form(...),
         business_name: str = Form(...),
         slug: str = Form(...),
-        physical_address: str = Form(...),
-        whatsapp_number: str = Form(...),
-        instagram: str = Form(...),
+        physical_address: str = Form(""),
+        whatsapp_number: str = Form(""),
+        instagram: str = Form(""),
         operator_location: str = Form(...),
         city: str = Form(...),
         locality: str = Form(...),
@@ -435,6 +441,11 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
         secondary_hex: str = Form(""),
         accent_hex: str = Form(""),
         folder_date: str = Form(""),
+        show_business_name_on_poster: str = Form(""),
+        show_address_on_poster: str = Form(""),
+        show_whatsapp_on_poster: str = Form(""),
+        show_instagram_on_poster: str = Form(""),
+        show_offer_on_poster: str = Form(""),
         logo_file: Optional[UploadFile] = File(None),
         brand_source_file: Optional[UploadFile] = File(None),
     ) -> JSONResponse:
@@ -464,6 +475,17 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             except ValidationError as exc:
                 raise HTTPException(status_code=422, detail=exc.errors()) from exc
 
+        def _is_checked(val: str) -> bool:
+            return val.strip().lower() in ("true", "1", "on", "yes")
+
+        perms = PosterDisplayPermissions(
+            show_business_name_on_poster=_is_checked(show_business_name_on_poster),
+            show_address_on_poster=_is_checked(show_address_on_poster),
+            show_whatsapp_on_poster=_is_checked(show_whatsapp_on_poster),
+            show_instagram_on_poster=_is_checked(show_instagram_on_poster),
+            show_offer_on_poster=_is_checked(show_offer_on_poster),
+        )
+
         try:
             profile = ClientProfileMeta(
                 client_id=client_id.strip(),
@@ -491,6 +513,7 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
                 offer_value=offer_value.strip(),
                 seasonal_discounts=seasonal_discounts,
                 brand_colors=brand_colors,
+                poster_display_permissions=perms,
             )
         except ValidationError as exc:
             return JSONResponse(
@@ -1711,8 +1734,11 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             if cam
             else meta.get("offer_headline", "Limited Period Offer")
         )
-        offer_badge = meta.get("offer_value", "SPECIAL OFFER")
-        wa_footer = f"WhatsApp {meta.get('whatsapp_number', '')} · {meta.get('business_name', client_id)}"
+        perms = resolve_display_permissions(meta)
+        offer_badge, show_offer = resolve_offer_visibility(
+            meta, meta.get("offer_value", "SPECIAL OFFER"), permissions=perms
+        )
+        wa_footer, show_footer = build_contact_footer_text(meta, permissions=perms)
 
         spec = autofill_design_spec(
             client_id=client_id,
@@ -1727,6 +1753,8 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             offer_badge_text=offer_badge,
             whatsapp_footer_text=wa_footer,
             state_store=state_store,
+            show_offer_badge=show_offer,
+            show_whatsapp_footer=show_footer,
         )
         return state_store.get_design_spec(client_id, slot_id) or {"spec": spec.model_dump(), "renders": {}}
 
@@ -1796,8 +1824,11 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             if cam
             else meta.get("offer_headline", "Limited Period Offer")
         )
-        offer_badge = meta.get("offer_value", "SPECIAL OFFER")
-        wa_footer = f"WhatsApp {meta.get('whatsapp_number', '')} · {meta.get('business_name', client_id)}"
+        perms = resolve_display_permissions(meta)
+        offer_badge, show_offer = resolve_offer_visibility(
+            meta, meta.get("offer_value", "SPECIAL OFFER"), permissions=perms
+        )
+        wa_footer, show_footer = build_contact_footer_text(meta, permissions=perms)
 
         spec = autofill_design_spec(
             client_id=client_id,
@@ -1812,6 +1843,8 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             offer_badge_text=offer_badge,
             whatsapp_footer_text=wa_footer,
             state_store=state_store,
+            show_offer_badge=show_offer,
+            show_whatsapp_footer=show_footer,
         )
         return {"client_id": client_id, "slot_id": slot_id, "spec": spec.model_dump()}
 
@@ -3085,6 +3118,67 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
         saved = state_store.upsert_vendor_webpage(spec.model_dump())
         return {"status": "published", "url": f"/shops/{spec.slug}", "page": saved}
 
+    @app.get("/admin/clients/{client_id}/visibility", response_class=HTMLResponse)
+    async def admin_client_visibility_page(
+        request: Request, client_id: str, _admin: dict[str, Any] = Depends(require_admin)
+    ) -> HTMLResponse:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        meta = _load_client_meta_dict(client_id)
+        perms = resolve_display_permissions(meta)
+        return templates.TemplateResponse(
+            request=request,
+            name="client_profile_edit.html",
+            context={
+                "client": client,
+                "meta": meta,
+                "perms": perms.model_dump(),
+            },
+        )
+
+    @app.post("/api/admin/clients/{client_id}/visibility")
+    async def admin_client_visibility_update(
+        client_id: str,
+        request: Request,
+        admin: dict[str, Any] = Depends(require_admin),
+    ) -> dict[str, Any]:
+        client = state_store.get_client(client_id)
+        if client is None:
+            raise HTTPException(status_code=404, detail=f"Client {client_id!r} not found")
+        try:
+            body = await request.json()
+            req = ClientDisplayPermissionsUpdate.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
+        meta = _load_client_meta_dict(client_id)
+        for field in ("business_name", "physical_address", "whatsapp_number", "instagram", "offer_headline", "offer_value"):
+            val = getattr(req, field)
+            if val is not None:
+                meta[field] = val
+        meta["poster_display_permissions"] = req.poster_display_permissions.model_dump()
+
+        # Write strictly to 02_Processing/ working meta.json (NEVER modify 01_Incoming!)
+        proc_dirs = studio_config.ensure_client_processing_dirs(client["folder_name"])
+        proc_meta_path = proc_dirs["client_dir"] / f"{client_id}_meta.json"
+        proc_meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+        state_store.record_audit_log(
+            username=admin["sub"],
+            role=admin["role"],
+            action="CLIENT_VISIBILITY_UPDATED",
+            ip_address=request.client.host if request.client else "unknown",
+            client_id=client_id,
+            detail=req.poster_display_permissions.model_dump(),
+        )
+        return {
+            "status": "updated",
+            "client_id": client_id,
+            "poster_display_permissions": meta["poster_display_permissions"],
+            "meta": meta,
+        }
+
     @app.get("/shops/{slug}", response_class=HTMLResponse)
     async def vendor_page_view(request: Request, slug: str) -> HTMLResponse:
         page = state_store.get_vendor_webpage(slug)
@@ -3092,15 +3186,48 @@ def create_app(config: Optional[StudioConfig] = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Shop {slug!r} not found")
         ledger = state_store.get_ledger_by_slug(slug)
         webpage_status = ledger["webpage_status"] if ledger else "PUBLISHED"
-        clean_wa = "".join(c for c in page["whatsapp_number"] if c.isdigit())
-        wa_link = f"https://wa.me/{clean_wa}?text=Hi%20{page['business_name'].replace(' ', '%20')}!"
+
+        # Load display permissions from client meta if available
+        client = state_store.get_client(page["client_id"])
+        meta: dict[str, Any] = {}
+        if client and client.get("meta_path") and Path(client["meta_path"]).exists():
+            try:
+                meta = json.loads(Path(client["meta_path"]).read_text(encoding="utf-8"))
+            except Exception:
+                meta = {}
+        perms = resolve_display_permissions(meta)
+
+        whatsapp_raw = str(page.get("whatsapp_number") or meta.get("whatsapp_number") or "").strip()
+        instagram_raw = str(page.get("instagram") or meta.get("instagram") or "").strip()
+        ig_handle = (instagram_raw if instagram_raw.startswith("@") else f"@{instagram_raw}") if instagram_raw else ""
+        ig_slug = instagram_raw.lstrip("@")
+        clean_wa = "".join(c for c in whatsapp_raw if c.isdigit())
+
+        show_wa = bool(perms.show_whatsapp_on_poster and clean_wa)
+        show_ig = bool(perms.show_instagram_on_poster and ig_slug)
+        show_addr = bool(perms.show_address_on_poster and (page.get("physical_address") or meta.get("physical_address")))
+        show_offer = bool(perms.show_offer_on_poster)
+
+        page_view = dict(page)
+        if not page_view.get("physical_address") and meta.get("physical_address"):
+            page_view["physical_address"] = meta["physical_address"]
+
+        wa_link = f"https://wa.me/{clean_wa}?text=Hi%20{page['business_name'].replace(' ', '%20')}!" if show_wa else ""
+        ig_link = f"https://instagram.com/{ig_slug}" if show_ig else ""
+
         return templates.TemplateResponse(
             request=request,
             name="vendor_page.html",
             context={
-                "page": page,
+                "page": page_view,
                 "webpage_status": webpage_status,
                 "wa_link": wa_link,
+                "ig_link": ig_link,
+                "ig_handle": ig_handle,
+                "show_whatsapp": show_wa,
+                "show_instagram": show_ig,
+                "show_address": show_addr,
+                "show_offer": show_offer,
             },
         )
 

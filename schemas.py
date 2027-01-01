@@ -101,18 +101,58 @@ class LogoVaultInfo(BaseModel):
     is_auto_monogram: bool = False
 
 
+class PosterDisplayPermissions(BaseModel):
+    """Per-field privacy controls separating Admin DB records from poster/public display."""
+
+    model_config = STRICT_CONFIG
+
+    show_business_name_on_poster: bool = True
+    show_address_on_poster: bool = False
+    show_whatsapp_on_poster: bool = True
+    show_instagram_on_poster: bool = True
+    show_offer_on_poster: bool = True
+
+
+class ClientDisplayPermissionsUpdate(BaseModel):
+    """Admin-only update payload for client contact details & poster display permissions."""
+
+    model_config = STRICT_CONFIG
+
+    business_name: Optional[str] = None
+    physical_address: Optional[str] = None
+    whatsapp_number: Optional[str] = None
+    instagram: Optional[str] = None
+    offer_headline: Optional[str] = None
+    offer_value: Optional[str] = None
+    poster_display_permissions: PosterDisplayPermissions
+
+    @field_validator("whatsapp_number")
+    @classmethod
+    def _validate_optional_whatsapp(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        normalized = v.replace(" ", "").replace("-", "").strip()
+        if not normalized:
+            return ""
+        if not WHATSAPP_REGEX.fullmatch(normalized):
+            raise ValueError(
+                f"Invalid whatsapp_number {v!r}; expected 10-15 digits (optional leading +)"
+            )
+        return normalized
+
+
 class ClientProfileMeta(BaseModel):
     """Canonical one-time client profile & offer contract."""
 
     model_config = STRICT_CONFIG
 
-    # Business & Contact Details
+    # Business & Contact Details (address/whatsapp/instagram optional for online-only sellers)
     client_id: str
     business_name: str
     slug: str
-    physical_address: str
-    whatsapp_number: str
-    instagram: str
+    physical_address: str = ""
+    whatsapp_number: str = ""
+    instagram: str = ""
     operator_location: str
     target_market: TargetMarket
 
@@ -133,6 +173,11 @@ class ClientProfileMeta(BaseModel):
     # Brand Assets
     brand_colors: Optional[BrandColors] = None
     logo_vault: Optional[LogoVaultInfo] = None
+
+    # Privacy & Display Permissions (safe defaults keep legacy meta.json compatible)
+    poster_display_permissions: PosterDisplayPermissions = Field(
+        default_factory=PosterDisplayPermissions
+    )
 
     @field_validator("client_id")
     @classmethod
@@ -155,17 +200,22 @@ class ClientProfileMeta(BaseModel):
     @field_validator("whatsapp_number")
     @classmethod
     def _validate_whatsapp(cls, v: str) -> str:
-        normalized = v.replace(" ", "").replace("-", "")
+        normalized = v.replace(" ", "").replace("-", "").strip()
+        if not normalized:
+            return ""
         if not WHATSAPP_REGEX.fullmatch(normalized):
             raise ValueError(
                 f"Invalid whatsapp_number {v!r}; expected 10-15 digits (optional leading +)"
             )
         return normalized
 
+    @field_validator("physical_address", "instagram")
+    @classmethod
+    def _strip_optional(cls, v: str) -> str:
+        return v.strip()
+
     @field_validator(
         "business_name",
-        "physical_address",
-        "instagram",
         "operator_location",
         "business_category",
         "offer_headline",
@@ -1083,12 +1133,15 @@ class VendorWebpageSpec(BaseModel):
     business_name: str
     locality: str
     target_city: str
-    whatsapp_number: str
+    whatsapp_number: str = ""
+    instagram: str = ""
+    physical_address: str = ""
     business_category: str
     offer_headline: str
     products: list[str] = Field(default_factory=list)
     youtube_embed_url: Optional[str] = None
     primary_hex: str = "#1E3A8A"
+    poster_display_permissions: Optional[PosterDisplayPermissions] = None
 
 
 class StoreVideoProjectCreate(BaseModel):

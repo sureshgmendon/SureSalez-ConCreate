@@ -165,7 +165,7 @@ def generate_social_caption(
     offer_text: str = "",
     show_headline_on_poster: bool = True,
 ) -> CaptionGenerateResponse:
-    """Generate culturally authentic localized captions with city lock & hidden-headline preservation."""
+    """Generate culturally authentic localized captions with city lock, hidden-headline preservation & display permissions."""
     meta_city = (client_meta.get("target_market") or {}).get("city")
     resolved_city = _resolve_client_city(
         target_city_override=target_city_override,
@@ -176,6 +176,16 @@ def generate_social_caption(
     city_tag = _city_hashtag(resolved_city)
     business_name = str(client_meta.get("business_name") or "Our Store").strip()
     whatsapp = str(client_meta.get("whatsapp_number") or "").strip()
+    instagram = str(client_meta.get("instagram") or "").strip()
+    address = str(client_meta.get("physical_address") or "").strip()
+
+    perms = client_meta.get("poster_display_permissions") or {}
+    show_wa = bool(perms.get("show_whatsapp_on_poster", True)) and bool(whatsapp)
+    show_ig = bool(perms.get("show_instagram_on_poster", True)) and bool(instagram)
+    show_addr = bool(perms.get("show_address_on_poster", False)) and bool(address)
+    show_offer = bool(perms.get("show_offer_on_poster", True))
+
+    ig_handle = (instagram if instagram.startswith("@") else f"@{instagram}") if instagram else ""
     cat_tag = "#" + re.sub(r"[^A-Za-z0-9]", "", str(client_meta.get("business_category") or "Retail"))
     effective_offer = offer_text.strip() or str(client_meta.get("offer_value") or "Special Offer").strip()
 
@@ -186,24 +196,44 @@ def generate_social_caption(
         preserved_text = headline_text.strip()
 
     if language_tone == "english":
+        offer_clause = f" Enjoy {effective_offer} for a limited time." if show_offer else ""
+        addr_clause = f" Visit us at {address}." if show_addr else ""
         body = (
-            f"Elevate your style in {city_label} with {product_name} from {business_name}. "
-            f"Enjoy {effective_offer} for a limited time. ✨🛍️"
+            f"Elevate your style in {city_label} with {product_name} from {business_name}."
+            f"{offer_clause}{addr_clause} ✨🛍️"
         )
-        wa_cta = f"📲 WhatsApp {whatsapp or 'us'} to reserve yours today!"
+        if show_wa:
+            wa_cta = f"📲 WhatsApp {whatsapp} to reserve yours today!"
+        elif show_ig:
+            wa_cta = f"📲 DM us on Instagram ({ig_handle}) to order!"
+        else:
+            wa_cta = "📲 Send us a message to order today!"
     elif language_tone == "hinglish":
+        offer_clause = f" — paayein {effective_offer}." if show_offer else "."
+        addr_clause = f" Address: {address}." if show_addr else ""
         body = (
             f"Iss season ka sabse fresh collection ab {city_label} mein! "
-            f"{business_name} lekar aaya hai {product_name} — paayein {effective_offer}. Jaldi book karein! 🔥✨"
+            f"{business_name} lekar aaya hai {product_name}{offer_clause}{addr_clause} Jaldi book karein! 🔥✨"
         )
-        wa_cta = f"📲 Abhi WhatsApp karein: {whatsapp or 'DM us'}!"
+        if show_wa:
+            wa_cta = f"📲 Abhi WhatsApp karein: {whatsapp}!"
+        elif show_ig:
+            wa_cta = f"📲 DM us on Instagram ({ig_handle}) to order!"
+        else:
+            wa_cta = "📲 Abhi message karein order karne ke liye!"
     else:
-        # marathi_english with authentic Devanagari Unicode script
+        offer_clause = f" मिळवा {effective_offer}." if show_offer else ""
+        addr_clause = f" पत्ता: {address}." if show_addr else ""
         body = (
-            f"तुमच्यासाठी खास कलेक्शन — {product_name}, आता {city_label} मध्ये {business_name} येथे! "
-            f"मिळवा {effective_offer}. आजच नक्की भेट द्या! ✨🙏"
+            f"तुमच्यासाठी खास कलेक्शन — {product_name}, आता {city_label} मध्ये {business_name} येथे!"
+            f"{offer_clause}{addr_clause} आजच नक्की भेट द्या! ✨🙏"
         )
-        wa_cta = f"📲 WhatsApp वर लगेच ऑर्डर करा: {whatsapp or 'संपर्क साधा'}!"
+        if show_wa:
+            wa_cta = f"📲 WhatsApp वर लगेच ऑर्डर करा: {whatsapp}!"
+        elif show_ig:
+            wa_cta = f"📲 DM us on Instagram ({ig_handle}) to order!"
+        else:
+            wa_cta = "📲 ऑर्डरसाठी आत्ताच मेसेज करा!"
 
     if hidden_preserved and preserved_text:
         prefix = f"★ {preserved_text} ★" if include_emojis else preserved_text
@@ -217,7 +247,6 @@ def generate_social_caption(
         biz_tag,
         "#ShopLocalIndia",
     ]
-    # Deduplicate preserving order
     hashtags = list(dict.fromkeys(h for h in hashtags if len(h) > 1))
 
     if not include_emojis:

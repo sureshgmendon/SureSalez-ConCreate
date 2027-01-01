@@ -15,14 +15,21 @@
   <form id="client-form" class="space-y-6" enctype="multipart/form-data">
     <!-- Business & Contact -->
     <section class="bg-slate-900 border border-slate-800 rounded-xl p-6">
-      <h3 class="text-sm font-semibold text-amber-400 uppercase tracking-wider mb-4">1. Business &amp; Contact Details</h3>
+      <h3 class="text-sm font-semibold text-amber-400 uppercase tracking-wider mb-1">1. Business &amp; Contact Details</h3>
+      <p class="text-[11px] text-slate-400 mb-4">All details are saved privately in your Admin database. Only checked items will appear on posters and public pages.</p>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
           <label class="block text-xs text-slate-400 mb-1">Client ID *</label>
           <input name="client_id" required placeholder="SS001" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
         </div>
         <div>
-          <label class="block text-xs text-slate-400 mb-1">Business Name *</label>
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-xs text-slate-400">Business Name *</label>
+            <label class="inline-flex items-center gap-1.5 text-[11px] text-amber-300 cursor-pointer">
+              <input type="checkbox" name="show_business_name_on_poster" value="true" checked class="accent-amber-500" />
+              <span>Show on Poster</span>
+            </label>
+          </div>
           <input name="business_name" required placeholder="Royal Silk Emporium" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
         </div>
         <div>
@@ -34,16 +41,34 @@
           <input name="folder_date" value="{{ today_date }}" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono" />
         </div>
         <div class="md:col-span-2">
-          <label class="block text-xs text-slate-400 mb-1">Physical Address *</label>
-          <input name="physical_address" required placeholder="12 Usman Road, T Nagar, Chennai" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-xs text-slate-400">Physical Address <span class="text-slate-500">(optional for online-only sellers)</span></label>
+            <label class="inline-flex items-center gap-1.5 text-[11px] text-amber-300 cursor-pointer">
+              <input type="checkbox" name="show_address_on_poster" value="true" class="accent-amber-500" />
+              <span>Show on Poster</span>
+            </label>
+          </div>
+          <input name="physical_address" placeholder="12 Usman Road, T Nagar, Chennai (optional)" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
         </div>
         <div>
-          <label class="block text-xs text-slate-400 mb-1">WhatsApp Number *</label>
-          <input name="whatsapp_number" required placeholder="+919876543210" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-xs text-slate-400">WhatsApp Number <span class="text-slate-500">(optional)</span></label>
+            <label class="inline-flex items-center gap-1.5 text-[11px] text-amber-300 cursor-pointer">
+              <input type="checkbox" name="show_whatsapp_on_poster" value="true" checked class="accent-amber-500" />
+              <span>Show on Poster</span>
+            </label>
+          </div>
+          <input name="whatsapp_number" placeholder="+919876543210 (optional)" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
         </div>
         <div>
-          <label class="block text-xs text-slate-400 mb-1">Instagram Handle *</label>
-          <input name="instagram" required placeholder="@royalsilkchennai" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-xs text-slate-400">Instagram Handle <span class="text-slate-500">(optional)</span></label>
+            <label class="inline-flex items-center gap-1.5 text-[11px] text-amber-300 cursor-pointer">
+              <input type="checkbox" name="show_instagram_on_poster" value="true" checked class="accent-amber-500" />
+              <span>Show on Poster</span>
+            </label>
+          </div>
+          <input name="instagram" placeholder="@royalsilkchennai (optional)" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
         </div>
         <div>
           <label class="block text-xs text-slate-400 mb-1">Operator Location *</label>
@@ -113,7 +138,13 @@
           <input name="offer_headline" required placeholder="Festive Grand Sale" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
         </div>
         <div>
-          <label class="block text-xs text-slate-400 mb-1">Offer Value *</label>
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-xs text-slate-400">Offer Value *</label>
+            <label class="inline-flex items-center gap-1.5 text-[11px] text-amber-300 cursor-pointer">
+              <input type="checkbox" name="show_offer_on_poster" value="true" checked class="accent-amber-500" />
+              <span>Show on Poster</span>
+            </label>
+          </div>
           <input name="offer_value" required placeholder="25% OFF" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white" />
         </div>
         <div class="md:col-span-3">

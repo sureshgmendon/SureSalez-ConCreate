@@ -131,10 +131,17 @@ def clear_session_cookie(response: Response) -> None:
 
 
 def sanitize_client_for_designer(data: dict[str, Any]) -> dict[str, Any]:
-    """Strictly strip WhatsApp/phone, billing, payment links, and credentials from designer views."""
+    """Strictly strip WhatsApp/phone, billing, payment links, credentials, and unpermitted addresses."""
+    perms = data.get("poster_display_permissions")
+    hide_address = False
+    if isinstance(perms, dict):
+        hide_address = not bool(perms.get("show_address_on_poster", False))
+
     cleaned: dict[str, Any] = {}
     for k, v in data.items():
         if k in DESIGNER_FORBIDDEN_KEYS:
+            continue
+        if k == "physical_address" and hide_address:
             continue
         if isinstance(v, dict):
             cleaned[k] = sanitize_client_for_designer(v)

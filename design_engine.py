@@ -17,6 +17,7 @@ from schemas import (
     LayerToggles,
     LogoBoxSpec,
     PostCategory,
+    PosterDisplayPermissions,
     SevenLayerPalette,
 )
 from state_store import StateStore
@@ -276,6 +277,66 @@ def pick_layout_for_post_type(post_type: PostCategory) -> str:
     return layout_id
 
 
+def resolve_display_permissions(
+    client_meta: dict[str, Any] | None,
+) -> PosterDisplayPermissions:
+    """Extract PosterDisplayPermissions from client metadata with safe backward-compatible defaults."""
+    raw = (client_meta or {}).get("poster_display_permissions")
+    if isinstance(raw, PosterDisplayPermissions):
+        return raw
+    if isinstance(raw, dict):
+        try:
+            return PosterDisplayPermissions.model_validate(raw)
+        except Exception:
+            pass
+    return PosterDisplayPermissions()
+
+
+def build_contact_footer_text(
+    client_meta: dict[str, Any],
+    permissions: Optional[PosterDisplayPermissions] = None,
+) -> tuple[str, bool]:
+    """Build poster contact footer strictly honoring poster_display_permissions.
+
+    Returns (footer_text, should_show_footer).
+    """
+    perms = permissions or resolve_display_permissions(client_meta)
+    whatsapp = str(client_meta.get("whatsapp_number") or "").strip()
+    instagram = str(client_meta.get("instagram") or "").strip()
+    address = str(client_meta.get("physical_address") or "").strip()
+    business_name = str(client_meta.get("business_name") or "").strip()
+
+    parts: list[str] = []
+    if perms.show_whatsapp_on_poster and whatsapp:
+        parts.append(f"WhatsApp {whatsapp}")
+    elif perms.show_instagram_on_poster and instagram:
+        handle = instagram if instagram.startswith("@") else f"@{instagram}"
+        parts.append(f"DM {handle} to order")
+
+    if perms.show_address_on_poster and address:
+        parts.append(address)
+
+    if not parts:
+        return "", False
+
+    if perms.show_business_name_on_poster and business_name:
+        parts.append(business_name)
+
+    return " · ".join(parts), True
+
+
+def resolve_offer_visibility(
+    client_meta: dict[str, Any],
+    offer_text: str,
+    permissions: Optional[PosterDisplayPermissions] = None,
+) -> tuple[str, bool]:
+    perms = permissions or resolve_display_permissions(client_meta)
+    if not perms.show_offer_on_poster:
+        return "", False
+    cleaned = offer_text.strip()
+    return cleaned, bool(cleaned)
+
+
 def autofill_design_spec(
     *,
     client_id: str,
@@ -290,6 +351,8 @@ def autofill_design_spec(
     offer_badge_text: str,
     whatsapp_footer_text: str,
     state_store: StateStore,
+    show_offer_badge: bool = True,
+    show_whatsapp_footer: bool = True,
 ) -> DesignStudioSpec:
     """Hands-Free Stage 4 design spec assembly using 1-year palette memory & font matcher."""
     layout_id = pick_layout_for_post_type(post_type)
@@ -310,14 +373,17 @@ def autofill_design_spec(
         slot_id=slot_id,
         layout_id=layout_id,
         aspect_ratios=["4:5", "9:16", "1:1"],
-        layer_toggles=LayerToggles(),
+        layer_toggles=LayerToggles(
+            show_offer_badge=show_offer_badge,
+            show_whatsapp_footer=show_whatsapp_footer and bool(whatsapp_footer_text.strip()),
+        ),
         logo_spec=LogoBoxSpec(locked_size_px=110, designer_size_override=False),
         font_pair=font_pair,
         palette=palette,
         headline_text=headline_text,
         subtext=subtext,
-        offer_badge_text=offer_badge_text,
-        whatsapp_footer_text=whatsapp_footer_text,
+        offer_badge_text=offer_badge_text if show_offer_badge else "",
+        whatsapp_footer_text=whatsapp_footer_text if show_whatsapp_footer else "",
         automation_mode="hands_free",
     )
     state_store.upsert_design_spec(
